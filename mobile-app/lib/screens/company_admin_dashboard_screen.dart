@@ -241,9 +241,7 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
   void _showAddTelecallerDialog() {
     final nameController = TextEditingController();
     final mobileController = TextEditingController();
-    final passwordController = TextEditingController();
     final formKey = GlobalKey<FormState>();
-    bool obscure = true;
 
     showDialog(
       context: context,
@@ -291,22 +289,6 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                         return null;
                       },
                     ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: passwordController,
-                      obscureText: obscure,
-                      decoration: InputDecoration(
-                        labelText: 'Default Password',
-                        filled: true,
-                        fillColor: fieldFill,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                        suffixIcon: IconButton(
-                          icon: Icon(obscure ? Icons.visibility : Icons.visibility_off),
-                          onPressed: () => setDialogState(() => obscure = !obscure),
-                        ),
-                      ),
-                      validator: (v) => v == null || v.trim().isEmpty ? 'Please enter password' : null,
-                    ),
                   ],
                 ),
               ),
@@ -328,7 +310,6 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                   final res = await ApiService.registerTelecaller(
                     nameController.text.trim(),
                     mobileController.text.trim(),
-                    passwordController.text,
                   );
 
                   if (res['success'] == true) {

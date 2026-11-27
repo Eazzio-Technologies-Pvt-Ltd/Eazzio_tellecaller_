@@ -4,13 +4,14 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
 import 'package:eazzio_telecaller/services/telemetry_service.dart';
 
 
 class ApiService {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
-  static String _baseUrl = "https://eazzio-tellecaller.onrender.com";
+  static String _baseUrl = dotenv.env['BASE_URL'] ?? "https://eazzio-tellecaller.onrender.com";
   static String? _token;
   static String? _lastStatus;
 
@@ -18,6 +19,8 @@ class ApiService {
 
   // Initialize service settings
   static Future<void> init() async {
+    // Read BASE_URL from .env (loaded in main.dart), fall back to hardcoded default
+    _baseUrl = dotenv.env['BASE_URL'] ?? _baseUrl;
     final prefs = await SharedPreferences.getInstance();
     _token = prefs.getString('auth_token');
     print('[ApiService] Using server: $_baseUrl');
@@ -468,7 +471,7 @@ class ApiService {
     }
   }
 
-  static Future<Map<String, dynamic>> registerTelecaller(String name, String email, String password) async {
+  static Future<Map<String, dynamic>> registerTelecaller(String name, String email, [String password = '']) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Unauthenticated'};
     try {
       final response = await http.post(
