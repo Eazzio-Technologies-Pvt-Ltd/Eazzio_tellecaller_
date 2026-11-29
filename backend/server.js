@@ -58,6 +58,7 @@ const campaignRoutes = require('./routes/campaignRoutes');
 const callLogRoutes = require('./routes/callLogRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const supportRoutes = require('./routes/supportRoutes');
+const directCallRoutes = require('./routes/directCallRoutes');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/contacts', contactRoutes);
@@ -65,6 +66,7 @@ app.use('/api/campaigns', campaignRoutes);
 app.use('/api/call-logs', callLogRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/support', supportRoutes);
+app.use('/api/direct-calls', directCallRoutes);
 
 // Health check endpoint
 app.get('/health', (req, res) => {

@@ -252,3 +252,23 @@ CREATE TABLE IF NOT EXISTS call_activities (
 CREATE INDEX IF NOT EXISTS idx_call_activities_telecaller ON call_activities(telecaller_id);
 CREATE INDEX IF NOT EXISTS idx_call_activities_phone_ts ON call_activities(phone_number, timestamp);
 
+-- =============================================================================
+-- SECTION: DIRECT CALL LOGS (Direct calls made without pre-assigned leads)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS direct_call_logs (
+    id SERIAL PRIMARY KEY,
+    contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+    telecaller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    phone_number VARCHAR(50) NOT NULL,
+    call_status VARCHAR(30) NOT NULL,         -- answered | not_answered | busy | switched_off
+    call_outcome VARCHAR(50) NOT NULL,        -- Interested | Not Interested | Follow-up Required | Converted
+    duration INTEGER DEFAULT 0,              -- duration in seconds
+    feedback TEXT,
+    follow_up_date TIMESTAMP DEFAULT NULL,
+    called_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_direct_calls_telecaller ON direct_call_logs(telecaller_id);
+CREATE INDEX IF NOT EXISTS idx_direct_calls_phone ON direct_call_logs(phone_number);
+CREATE INDEX IF NOT EXISTS idx_direct_calls_called_at ON direct_call_logs(called_at DESC);
+

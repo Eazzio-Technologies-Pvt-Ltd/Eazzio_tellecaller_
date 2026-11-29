@@ -29,6 +29,19 @@ class ApiService {
   static String? get token => _token;
   static bool get isAuthenticated => _token != null;
 
+  // Clear only the local session (token + prefs) without hitting any API.
+  // Used on app open to enforce fresh login every session.
+  static Future<void> clearSessionOnly() async {
+    _token = null;
+    _lastStatus = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('auth_token');
+    await prefs.remove('user_name');
+    await prefs.remove('user_email');
+    await prefs.remove('user_role');
+    await prefs.remove('user_id');
+  }
+
   // Force Logout session on session expiry or multi-device login
   static Future<void> forceLogout() async {
     _token = null;
@@ -951,6 +964,104 @@ class ApiService {
       print('Error incrementing WhatsApp count: $e');
     }
     return {'success': false, 'error': 'Failed to increment WhatsApp count'};
+  }
+
+  // ── Direct Call APIs ──
+
+  /// Submit a direct call log with optional lead creation.
+  /// Backend creates/finds a lead by phone number and attaches feedback.
+  static Future<Map<String, dynamic>> submitDirectCallLog({
+    required String phoneNumber,
+    required String callStatus,
+    required String callOutcome,
+    int duration = 0,
+    String? customerName,
+    String? feedback,
+    String? followUpDate,
+  }) async {
+    if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
+    try {
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/direct-calls'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $_token',
+        },
+        body: jsonEncode({
+          'phoneNumber': phoneNumber,
+          'callStatus': callStatus,
+          'callOutcome': callOutcome,
+          'duration': duration,
+          if (customerName != null && customerName.isNotEmpty) 'customerName': customerName,
+          if (feedback != null && feedback.isNotEmpty) 'feedback': feedback,
+          if (followUpDate != null) 'followUpDate': followUpDate,
+        }),
+      ).timeout(const Duration(seconds: 60));
+
+      final Map<String, dynamic> data = jsonDecode(response.body);
+      if (response.statusCode == 201) {
+        return {'success': true, 'data': data};
+      } else {
+        if (response.statusCode == 401) await forceLogout();
+        return {'success': false, 'error': data['error'] ?? 'Failed to save call log'};
+      }
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  /// Fetch direct call history for the current telecaller.
+  /// Optional filters: date (YYYY-MM-DD), startDate, endDate, callStatus, callOutcome
+  static Future<Map<String, dynamic>> fetchDirectCallHistory({
+    String? date,
+    String? startDate,
+    String? endDate,
+    String? callStatus,
+    String? callOutcome,
+  }) async {
+    if (!isAuthenticated) return {'success': false, 'calls': [], 'stats': {}};
+    try {
+      final params = <String>[];
+      if (date != null) params.add('date=$date');
+      if (startDate != null) params.add('startDate=$startDate');
+      if (endDate != null) params.add('endDate=$endDate');
+      if (callStatus != null) params.add('callStatus=$callStatus');
+      if (callOutcome != null) params.add('callOutcome=$callOutcome');
+      final urlStr = '$_baseUrl/api/direct-calls${params.isNotEmpty ? '?${params.join('&')}' : ''}';
+
+      final response = await http.get(
+        Uri.parse(urlStr),
+        headers: {'Authorization': 'Bearer $_token'},
+      ).timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        return {'success': true, ...jsonDecode(response.body)};
+      } else if (response.statusCode == 401) {
+        await forceLogout();
+      }
+    } catch (e) {
+      print('Error fetching direct call history: $e');
+    }
+    return {'success': false, 'calls': [], 'stats': {}};
+  }
+
+  /// Fetch today's direct call stats for dashboard widget.
+  static Future<Map<String, dynamic>> fetchDirectCallStats() async {
+    if (!isAuthenticated) return {};
+    try {
+      final response = await http.get(
+        Uri.parse('$_baseUrl/api/direct-calls/stats/today'),
+        headers: {'Authorization': 'Bearer $_token'},
+      ).timeout(const Duration(seconds: 60));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body);
+      } else if (response.statusCode == 401) {
+        await forceLogout();
+      }
+    } catch (e) {
+      print('Error fetching direct call stats: $e');
+    }
+    return {};
   }
 }
 

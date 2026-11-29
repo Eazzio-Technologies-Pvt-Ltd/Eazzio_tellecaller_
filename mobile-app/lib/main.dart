@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
 import 'package:eazzio_telecaller/screens/splash_screen.dart';
 
@@ -8,6 +9,13 @@ final ValueNotifier<ThemeMode> themeNotifier = ValueNotifier(ThemeMode.light);
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   
+  // Load .env configuration
+  try {
+    await dotenv.load(fileName: 'assets/.env');
+  } catch (_) {
+    // .env may not exist in some build environments; fall back to defaults
+  }
+
   // Initialize Shared Preferences and Auth configuration cache
   await ApiService.init();
 

@@ -252,6 +252,20 @@ async function initializeSchema() {
       phone_number VARCHAR(50) NOT NULL,
       timestamp ${timestampType},
       created_at ${timestampType}
+    )`,
+
+    // Direct call logs table (main database)
+    `CREATE TABLE IF NOT EXISTS direct_call_logs (
+      id ${serialType},
+      contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+      telecaller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      phone_number VARCHAR(50) NOT NULL,
+      call_status VARCHAR(30) NOT NULL,
+      call_outcome VARCHAR(50) NOT NULL,
+      duration INTEGER DEFAULT 0,
+      feedback ${textType},
+      follow_up_date TIMESTAMP DEFAULT NULL,
+      called_at ${timestampType}
     )`
   ];
 
@@ -476,6 +490,22 @@ async function initializeSchema() {
             )`);
           } catch (e) {}
           
+          // Direct call logs migration for existing company schemas
+          try {
+            await client.query(`CREATE TABLE IF NOT EXISTS direct_call_logs (
+              id SERIAL PRIMARY KEY,
+              contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+              telecaller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              phone_number VARCHAR(50) NOT NULL,
+              call_status VARCHAR(30) NOT NULL,
+              call_outcome VARCHAR(50) NOT NULL,
+              duration INTEGER DEFAULT 0,
+              feedback TEXT,
+              follow_up_date TIMESTAMP DEFAULT NULL,
+              called_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )`);
+          } catch (e) {}
+          
           console.log(`Migrated columns in schema: ${schemaName}`);
         } finally {
           client.removeListener('error', errorHandler);
@@ -616,6 +646,20 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         duration_seconds INTEGER DEFAULT 0,
         phone_number VARCHAR(50) NOT NULL,
         timestamp ${timestampType}
+      )`,
+
+      // Direct call logs table (calls without a pre-assigned lead)
+      `CREATE TABLE IF NOT EXISTS direct_call_logs (
+        id ${serialType},
+        contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+        telecaller_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        phone_number VARCHAR(50) NOT NULL,
+        call_status VARCHAR(30) NOT NULL,
+        call_outcome VARCHAR(50) NOT NULL,
+        duration INTEGER DEFAULT 0,
+        feedback ${textType},
+        follow_up_date TIMESTAMP DEFAULT NULL,
+        called_at ${timestampType}
       )`
     ];
 

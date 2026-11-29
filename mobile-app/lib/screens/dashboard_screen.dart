@@ -11,6 +11,7 @@ import 'package:eazzio_telecaller/services/api_service.dart';
 import 'package:eazzio_telecaller/services/telemetry_service.dart';
 import 'package:eazzio_telecaller/services/call_service.dart';
 import 'package:eazzio_telecaller/screens/calling_screen.dart';
+import 'package:eazzio_telecaller/screens/direct_call_screen.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
 import 'package:eazzio_telecaller/main.dart';
 import 'package:eazzio_telecaller/services/layout_service.dart';
@@ -2856,6 +2857,91 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     );
   }
 
+  Widget _buildDirectCallingCard(ResponsiveLayout layout, bool isDark) {
+    final cardColor = isDark ? const Color(0xFF12131A) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF111827);
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const DirectCallScreen()),
+        );
+      },
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: layout.scale(14.0, 18.0),
+          vertical: layout.scale(12.0, 14.0),
+        ),
+        decoration: BoxDecoration(
+          color: cardColor,
+          borderRadius: BorderRadius.circular(layout.cardRadius),
+          border: Border.all(
+            color: const Color(0xFF6366F1).withOpacity(0.5),
+            width: 1.5,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFF6366F1).withOpacity(0.08),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: layout.scale(44.0, 52.0),
+              height: layout.scale(44.0, 52.0),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFF6366F1), Color(0xFFA855F7)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(layout.scale(10.0, 12.0)),
+              ),
+              child: Icon(
+                Icons.dialpad_rounded,
+                color: Colors.white,
+                size: layout.scale(22.0, 26.0),
+              ),
+            ),
+            SizedBox(width: layout.scale(12.0, 14.0)),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Direct Calling',
+                    style: TextStyle(
+                      fontSize: layout.scale(14.0, 15.0),
+                      fontWeight: FontWeight.bold,
+                      color: textColor,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Dial any number directly — no lead required',
+                    style: TextStyle(
+                      fontSize: layout.scale(11.0, 12.0),
+                      color: subtextColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: isDark ? const Color(0xFF818CF8) : const Color(0xFF6366F1),
+              size: 22,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildSettingsTab(ResponsiveLayout layout, bool isDark) {
     final textColor = isDark ? Colors.white : const Color(0xFF111827);
     final cardColor = isDark ? const Color(0xFF12131A) : Colors.white;
@@ -3134,6 +3220,9 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                         ),
                       ],
                     ),
+                    SizedBox(height: layout.spacing),
+                    // ── Direct Calling shortcut card ──
+                    _buildDirectCallingCard(layout, isDark),
                     const Spacer(),
                     SizedBox(height: layout.spacing),
                     // ── Start / Break / End Controls ──
