@@ -3260,27 +3260,27 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       required Color countColor,
     }) {
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(vertical: 10),
         child: Row(
           children: [
             Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(11)),
-              child: Icon(icon, color: iconColor, size: 19),
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(12)),
+              child: Icon(icon, color: iconColor, size: 21),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textColor)),
-                  const SizedBox(height: 1),
-                  Text(subtitle, style: TextStyle(fontSize: 11.5, color: subtextColor)),
+                  Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: textColor)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: TextStyle(fontSize: 12, color: subtextColor)),
                 ],
               ),
             ),
-            Text('$count', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: countColor)),
+            Text('$count', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: countColor)),
           ],
         ),
       );
@@ -3292,14 +3292,15 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           physics: const ClampingScrollPhysics(),
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: layout.scale(14.0, 18.0),
-                vertical: layout.scale(10.0, 14.0),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+            child: IntrinsicHeight(
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: layout.scale(14.0, 18.0),
+                  vertical: layout.scale(12.0, 16.0),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                   if (_permissionDenied) ...[
                     _buildPermissionWarningBanner(),
                     const SizedBox(height: 12),
@@ -3335,7 +3336,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
                   // ── Hero Dark Navy Work Time Card ──
                   Container(
-                    padding: const EdgeInsets.all(18),
+                    padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
                       color: const Color(0xFF0F172A),
                       borderRadius: BorderRadius.circular(20),
@@ -3429,64 +3430,67 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   ),
                   const SizedBox(height: 12),
 
-                  // ── Calls Today Card ──
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: cardColor,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: borderColor),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text('Calls today', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: textColor)),
-                            Text(
-                              '$totalCallsToday total · ${totalDurationToday}s',
-                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subtextColor),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        buildCallRow(
-                          icon: Icons.phone_in_talk_rounded,
-                          iconColor: const Color(0xFF059669),
-                          iconBg: isDark ? const Color(0x1A10B981) : const Color(0xFFDCFCE7),
-                          title: 'Connected',
-                          subtitle: '${_telemetry.connectedDuration}s talk time',
-                          count: _telemetry.connectedCalls,
-                          countColor: const Color(0xFF059669),
-                        ),
-                        buildCallRow(
-                          icon: Icons.phone_paused_rounded,
-                          iconColor: const Color(0xFFD97706),
-                          iconBg: isDark ? const Color(0x1AF59E0B) : const Color(0xFFFEF3C7),
-                          title: 'Not connected',
-                          subtitle: '${_telemetry.nonConnectedDuration}s ringing',
-                          count: _telemetry.nonConnectedCalls,
-                          countColor: const Color(0xFFD97706),
-                        ),
-                        buildCallRow(
-                          icon: Icons.call_received_rounded,
-                          iconColor: const Color(0xFF2563EB),
-                          iconBg: isDark ? const Color(0x1A3B82F6) : const Color(0xFFDBEAFE),
-                          title: 'Received',
-                          subtitle: '${_telemetry.receivedDuration}s talk time',
-                          count: _telemetry.receivedCalls,
-                          countColor: const Color(0xFF2563EB),
-                        ),
-                        buildCallRow(
-                          icon: Icons.phone_missed_rounded,
-                          iconColor: const Color(0xFFDC2626),
-                          iconBg: isDark ? const Color(0x1AEF4444) : const Color(0xFFFEE2E2),
-                          title: 'Missed',
-                          subtitle: 'Call back pending',
-                          count: _telemetry.missedCalls,
-                          countColor: const Color(0xFFDC2626),
-                        ),
-                      ],
+                  // ── Calls Today Card (expands to fill remaining vertical space cleanly) ──
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+                      decoration: BoxDecoration(
+                        color: cardColor,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text('Calls today', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: textColor)),
+                              Text(
+                                '$totalCallsToday total · ${totalDurationToday}s',
+                                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: subtextColor),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          buildCallRow(
+                            icon: Icons.phone_in_talk_rounded,
+                            iconColor: const Color(0xFF059669),
+                            iconBg: isDark ? const Color(0x1A10B981) : const Color(0xFFDCFCE7),
+                            title: 'Connected',
+                            subtitle: '${_telemetry.connectedDuration}s talk time',
+                            count: _telemetry.connectedCalls,
+                            countColor: const Color(0xFF059669),
+                          ),
+                          buildCallRow(
+                            icon: Icons.phone_paused_rounded,
+                            iconColor: const Color(0xFFD97706),
+                            iconBg: isDark ? const Color(0x1AF59E0B) : const Color(0xFFFEF3C7),
+                            title: 'Not connected',
+                            subtitle: '${_telemetry.nonConnectedDuration}s ringing',
+                            count: _telemetry.nonConnectedCalls,
+                            countColor: const Color(0xFFD97706),
+                          ),
+                          buildCallRow(
+                            icon: Icons.call_received_rounded,
+                            iconColor: const Color(0xFF2563EB),
+                            iconBg: isDark ? const Color(0x1A3B82F6) : const Color(0xFFDBEAFE),
+                            title: 'Received',
+                            subtitle: '${_telemetry.receivedDuration}s talk time',
+                            count: _telemetry.receivedCalls,
+                            countColor: const Color(0xFF2563EB),
+                          ),
+                          buildCallRow(
+                            icon: Icons.phone_missed_rounded,
+                            iconColor: const Color(0xFFDC2626),
+                            iconBg: isDark ? const Color(0x1AEF4444) : const Color(0xFFFEE2E2),
+                            title: 'Missed',
+                            subtitle: 'Call back pending',
+                            count: _telemetry.missedCalls,
+                            countColor: const Color(0xFFDC2626),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -3586,6 +3590,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               ),
             ),
           ),
+        ),
         );
       },
     );
