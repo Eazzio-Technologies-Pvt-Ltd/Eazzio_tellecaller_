@@ -47,7 +47,13 @@ exports.submitDirectCall = async (req, res) => {
           [followUpDate, 'follow_up', contact.id]);
       }
     } else {
-      // 2. Create a new contact (lead) with phone number
+      // 2. Create a new contact (lead) with phone number (reset sequence to 1 if table is empty)
+      try {
+        const cntRes = await db.query('SELECT COUNT(*) AS cnt FROM contacts');
+        if (parseInt(cntRes.rows[0]?.cnt || 0, 10) === 0) {
+          await db.query("SELECT setval(pg_get_serial_sequence('contacts', 'id'), 1, false)");
+        }
+      } catch (_) {}
       const name = customerName && customerName.trim() ? customerName.trim() : (cleanPhone);
       const newContact = await db.query(
         `INSERT INTO contacts (name, phone_number, status, assigned_to, added_by, created_at, follow_up_date)

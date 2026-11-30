@@ -421,11 +421,12 @@ const Contacts = () => {
                 ) : (
                   contacts
                     .filter(c => !selectedSourceFilter || (c.calling_source || 'company_lead') === selectedSourceFilter)
-                    .map((contact) => {
+                    .map((contact, idx, arr) => {
                       const srcBadge = getCallingSourceBadge(contact.calling_source);
+                      const displayLeadNum = arr.length - idx;
                       return (
                     <tr key={contact.id}>
-                      <td style={{ color: '#6b7280', fontSize: '0.85rem' }}>#{contact.id}</td>
+                      <td style={{ color: '#6b7280', fontSize: '0.85rem' }}>#{displayLeadNum}</td>
                       <td>
                         <span style={{
                           display: 'inline-block',
