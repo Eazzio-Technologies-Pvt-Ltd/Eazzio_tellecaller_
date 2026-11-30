@@ -57,16 +57,55 @@ exports.submitDirectCall = async (req, res) => {
       contact = newContact.rows[0];
     }
 
-    // 3. Save the direct call log
+    // 3. Check if call recording is enabled for company and subscription is active
+    let hasRecording = false;
+    if (req.user && req.user.companyRegNum) {
+      const compCheck = await db.queryMain(
+        'SELECT plan_type, call_recording_enabled, call_recording_end_date FROM companies WHERE reg_num = $1',
+        [req.user.companyRegNum]
+      );
+      if (compCheck.rows.length > 0) {
+        const company = compCheck.rows[0];
+        const plan = company.plan_type || 'monthly';
+        if (plan === 'growth') {
+          hasRecording = true;
+        } else if (plan === 'basic') {
+          hasRecording = false;
+        } else if (company.call_recording_enabled === 1) {
+          const endDate = company.call_recording_end_date;
+          if (endDate) {
+            const now = new Date();
+            const expiry = db.parseSafeDate(endDate);
+            if (expiry && expiry >= now) {
+              hasRecording = true;
+            }
+          }
+        }
+      }
+    }
+
+    let recordingUrl = null;
+    if (req.file) {
+      if (hasRecording) {
+        recordingUrl = `/uploads/recordings/${req.file.filename}`;
+      } else {
+        const fs = require('fs');
+        fs.unlink(req.file.path, (err) => {
+          if (err) console.error('Error deleting unauthorized direct call recording:', err.message);
+        });
+      }
+    }
+
+    // 4. Save the direct call log
     const callStatusDb = callStatus.toLowerCase().replace(/ /g, '_');  // e.g. not_answered
     const durationInt = parseInt(duration, 10) || 0;
 
     const logResult = await db.query(
       `INSERT INTO direct_call_logs
-        (contact_id, telecaller_id, phone_number, call_status, call_outcome, duration, feedback, follow_up_date, calling_source, called_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'calling_pad', NOW())
+        (contact_id, telecaller_id, phone_number, call_status, call_outcome, duration, feedback, follow_up_date, calling_source, recording_url, called_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'calling_pad', $9, NOW())
        RETURNING *`,
-      [contact.id, telecallerId, cleanPhone, callStatusDb, callOutcome, durationInt, feedback || '', followUpDate || null]
+      [contact.id, telecallerId, cleanPhone, callStatusDb, callOutcome, durationInt, feedback || '', followUpDate || null, recordingUrl]
     );
     const log = logResult.rows[0];
 

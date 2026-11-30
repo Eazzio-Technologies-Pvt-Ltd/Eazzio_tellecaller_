@@ -337,9 +337,33 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _checkCallPermissions();
-      _syncCallLogs();
+    if (state == AppLifecycleState.paused) {
+      SharedPreferences.getInstance().then((prefs) {
+        if (!prefs.containsKey('backgrounded_at_ms')) {
+          prefs.setInt('backgrounded_at_ms', DateTime.now().millisecondsSinceEpoch);
+        }
+      });
+    } else if (state == AppLifecycleState.resumed) {
+      SharedPreferences.getInstance().then((prefs) async {
+        final int? bgAtMs = prefs.getInt('backgrounded_at_ms');
+        await prefs.remove('backgrounded_at_ms');
+        if (bgAtMs != null && _lastPhoneState != PhoneStateStatus.CALL_STARTED) {
+          final int elapsedMs = DateTime.now().millisecondsSinceEpoch - bgAtMs;
+          if (elapsedMs >= 5 * 60 * 1000) {
+            await _telemetry.stopSession();
+            await ApiService.logout();
+            if (mounted) {
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const LoginScreen()),
+                (route) => false,
+              );
+            }
+            return;
+          }
+        }
+        _checkCallPermissions();
+        _syncCallLogs();
+      });
     }
   }
 
@@ -3470,40 +3494,23 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   // ── Bottom Action Controls ──
                   Row(
                     children: [
+                      // START button — always opens CallingScreen (company call leads & own leads)
                       Expanded(
                         flex: 3,
                         child: SizedBox(
                           height: 52,
                           child: ElevatedButton.icon(
                             onPressed: () {
-                              if (!isActive) {
-                                _telemetry.startSession();
-                                Navigator.push(context, MaterialPageRoute(builder: (_) => const CallingScreen()));
-                              } else if (isOnBreak) {
-                                _telemetry.setBreakState(false);
-                                setState(() {});
-                              } else {
-                                _telemetry.setBreakState(true);
-                                setState(() {});
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('Break started — timer is running'),
-                                    backgroundColor: Color(0xFF0F172A),
-                                    duration: Duration(seconds: 2),
-                                  ),
-                                );
-                              }
+                              _telemetry.startSession();
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => const CallingScreen()),
+                              );
                             },
-                            icon: Icon(
-                              !isActive
-                                  ? Icons.play_arrow_rounded
-                                  : (isOnBreak ? Icons.play_arrow_rounded : Icons.pause_rounded),
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                            label: Text(
-                              !isActive ? 'Start shift' : (isOnBreak ? 'Resume shift' : 'Take a break'),
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15),
+                            icon: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 20),
+                            label: const Text(
+                              'Start',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15),
                             ),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: isDark ? const Color(0xFF6366F1) : const Color(0xFF0F172A),
@@ -3513,9 +3520,47 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
+                      // BREAK / RESUME button
                       Expanded(
-                        flex: 1,
+                        flex: 2,
+                        child: SizedBox(
+                          height: 52,
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              final nextBreak = !isOnBreak;
+                              _telemetry.setBreakState(nextBreak);
+                              setState(() {});
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(nextBreak ? 'Break started — timer is running' : 'Break ended — back on shift'),
+                                  backgroundColor: const Color(0xFF0F172A),
+                                  duration: const Duration(seconds: 2),
+                                ),
+                              );
+                            },
+                            icon: Icon(
+                              isOnBreak ? Icons.play_arrow_rounded : Icons.coffee_rounded,
+                              color: const Color(0xFF7C3AED),
+                              size: 16,
+                            ),
+                            label: Text(
+                              isOnBreak ? 'Resume' : 'Break',
+                              style: const TextStyle(color: Color(0xFF7C3AED), fontWeight: FontWeight.w700, fontSize: 13),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: isDark ? const Color(0xFF4C1D95) : const Color(0xFFDDD6FE)),
+                              backgroundColor: cardColor,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      // END button
+                      Expanded(
+                        flex: 2,
                         child: SizedBox(
                           height: 52,
                           child: OutlinedButton(
@@ -3531,7 +3576,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                               backgroundColor: cardColor,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                             ),
-                            child: const Text('End', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700, fontSize: 15)),
+                            child: const Text('End', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700, fontSize: 14)),
                           ),
                         ),
                       ),

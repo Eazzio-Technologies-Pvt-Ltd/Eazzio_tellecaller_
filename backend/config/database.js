@@ -512,6 +512,8 @@ async function initializeSchema() {
           try { await client.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS calling_source VARCHAR(30) DEFAULT 'company_lead'`); } catch(e){}
           // Add calling_source column to direct_call_logs (migration)
           try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS calling_source VARCHAR(30) DEFAULT 'calling_pad'`); } catch(e){}
+          // Add recording_url column to direct_call_logs (migration)
+          try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS recording_url TEXT`); } catch(e){}
           // Backfill historical call_logs telecaller_id only where contact has a reliable assigned_to
           try {
             await client.query(`
@@ -695,6 +697,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         feedback ${textType},
         follow_up_date TIMESTAMP DEFAULT NULL,
         calling_source VARCHAR(30) DEFAULT 'calling_pad',
+        recording_url ${textType},
         called_at ${timestampType}
       )`
     ];

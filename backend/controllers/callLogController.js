@@ -559,7 +559,7 @@ exports.getCallLogs = async (req, res) => {
           dc.call_status,
           dc.duration,
           dc.feedback,
-          NULL::text AS recording_url,
+          dc.recording_url,
           dc.called_at,
           COALESCE(dc.calling_source, 'calling_pad') AS calling_source,
           COALESCE(c2.name, dc.phone_number) AS contact_name,

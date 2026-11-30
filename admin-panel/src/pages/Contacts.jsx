@@ -25,7 +25,34 @@ const Contacts = () => {
   // Filter States
   const [selectedCampaignFilter, setSelectedCampaignFilter] = useState('');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('');
+  const [selectedSourceFilter, setSelectedSourceFilter] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+
+  const getCallingSourceBadge = (source) => {
+    const src = (source || 'company_lead').toLowerCase();
+    if (src === 'calling_pad') {
+      return {
+        label: 'Calling Pad',
+        bg: 'rgba(59, 130, 246, 0.14)',
+        color: '#3b82f6',
+        border: 'rgba(59, 130, 246, 0.35)',
+      };
+    }
+    if (src === 'own_lead') {
+      return {
+        label: 'Own Lead',
+        bg: 'rgba(16, 185, 129, 0.14)',
+        color: '#10b981',
+        border: 'rgba(16, 185, 129, 0.35)',
+      };
+    }
+    return {
+      label: 'Company Lead',
+      bg: 'rgba(168, 85, 247, 0.14)',
+      color: '#a855f7',
+      border: 'rgba(168, 85, 247, 0.35)',
+    };
+  };
 
   // Import Modal States
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -337,6 +364,20 @@ const Contacts = () => {
           </select>
         </div>
 
+        <div style={styles.filterItem}>
+          <label>Calling Source</label>
+          <select 
+            value={selectedSourceFilter}
+            onChange={(e) => setSelectedSourceFilter(e.target.value)}
+            style={styles.selectFilter}
+          >
+            <option value="">All Sources</option>
+            <option value="calling_pad">Calling Pad</option>
+            <option value="own_lead">Own Lead</option>
+            <option value="company_lead">Company Lead</option>
+          </select>
+        </div>
+
         <div style={{ ...styles.filterItem, flex: 1 }}>
           <label>Search Leads</label>
           <input 
@@ -359,6 +400,7 @@ const Contacts = () => {
               <thead>
                 <tr>
                   <th>Lead ID</th>
+                  <th>Source</th>
                   <th>Name</th>
                   <th>Phone Number</th>
                   <th>Campaign</th>
@@ -370,16 +412,35 @@ const Contacts = () => {
                 </tr>
               </thead>
               <tbody>
-                {contacts.length === 0 ? (
+                {contacts.filter(c => !selectedSourceFilter || (c.calling_source || 'company_lead') === selectedSourceFilter).length === 0 ? (
                   <tr>
-                    <td colSpan="9" style={{ textAlign: 'center', color: '#6b7280' }}>
+                    <td colSpan="10" style={{ textAlign: 'center', color: '#6b7280' }}>
                       No contacts found matching the filters.
                     </td>
                   </tr>
                 ) : (
-                  contacts.map((contact) => (
+                  contacts
+                    .filter(c => !selectedSourceFilter || (c.calling_source || 'company_lead') === selectedSourceFilter)
+                    .map((contact) => {
+                      const srcBadge = getCallingSourceBadge(contact.calling_source);
+                      return (
                     <tr key={contact.id}>
                       <td style={{ color: '#6b7280', fontSize: '0.85rem' }}>#{contact.id}</td>
+                      <td>
+                        <span style={{
+                          display: 'inline-block',
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          fontSize: '0.72rem',
+                          fontWeight: '700',
+                          background: srcBadge.bg,
+                          color: srcBadge.color,
+                          border: `1px solid ${srcBadge.border}`,
+                          whiteSpace: 'nowrap',
+                        }}>
+                          {srcBadge.label}
+                        </span>
+                      </td>
                       <td style={{ fontWeight: '600' }}>{contact.name}</td>
                       <td style={{ letterSpacing: '0.5px' }}>{contact.phone_number}</td>
                       <td>{contact.campaign_name || 'N/A'}</td>
@@ -412,7 +473,8 @@ const Contacts = () => {
                         </button>
                       </td>
                     </tr>
-                  ))
+                      );
+                    })
                 )}
               </tbody>
             </table>

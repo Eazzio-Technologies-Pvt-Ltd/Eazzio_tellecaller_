@@ -218,7 +218,12 @@ exports.getAllottedContacts = async (req, res) => {
 exports.getContacts = async (req, res) => {
   const { campaignId, status, search } = req.query;
   let sql = `
-    SELECT c.*, u.name as assigned_caller, camp.name as campaign_name 
+    SELECT c.*, u.name as assigned_caller, camp.name as campaign_name,
+      CASE
+        WHEN EXISTS (SELECT 1 FROM direct_call_logs dl WHERE dl.contact_id = c.id) THEN 'calling_pad'
+        WHEN c.added_by IS NOT NULL THEN 'own_lead'
+        ELSE 'company_lead'
+      END AS calling_source
     FROM contacts c
     LEFT JOIN users u ON c.assigned_to = u.id
     LEFT JOIN campaigns camp ON c.campaign_id = camp.id

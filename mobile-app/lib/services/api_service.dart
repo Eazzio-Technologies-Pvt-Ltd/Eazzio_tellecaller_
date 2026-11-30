@@ -46,6 +46,8 @@ class ApiService {
     await prefs.remove('user_role');
     await prefs.remove('user_id');
     await prefs.remove('company_reg_num');
+    await prefs.setBool('explicit_logout', true);
+    await prefs.remove('backgrounded_at_ms');
   }
 
   // Force Logout session on session expiry or multi-device login
@@ -98,6 +100,8 @@ class ApiService {
         await prefs.setString('user_email', data['user']['email'] ?? '');
         await prefs.setString('user_role', data['user']['role'] ?? '');
         await prefs.setString('company_reg_num', data['user']['companyRegNum'] ?? '');
+        await prefs.setBool('explicit_logout', false);
+        await prefs.remove('backgrounded_at_ms');
         return {'success': true, 'user': data['user']};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Login failed'};
@@ -125,6 +129,8 @@ class ApiService {
     await prefs.remove('user_email');
     await prefs.remove('user_role');
     await prefs.remove('company_reg_num');
+    await prefs.setBool('explicit_logout', true);
+    await prefs.remove('backgrounded_at_ms');
   }
 
   // Update caller status on server
@@ -980,7 +986,7 @@ class ApiService {
 
   // ── Direct Call APIs ──
 
-  /// Submit a direct call log with optional lead creation.
+  /// Submit a direct call log with optional lead creation & call recording.
   /// Backend creates/finds a lead by phone number and attaches feedback.
   static Future<Map<String, dynamic>> submitDirectCallLog({
     required String phoneNumber,
@@ -990,31 +996,49 @@ class ApiService {
     String? customerName,
     String? feedback,
     String? followUpDate,
+    String? recordingPath,
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final response = await http.post(
+      final request = http.MultipartRequest(
+        'POST',
         Uri.parse('$_baseUrl/api/direct-calls'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
-        body: jsonEncode({
-          'phoneNumber': phoneNumber,
-          'callStatus': callStatus,
-          'callOutcome': callOutcome,
-          'duration': duration,
-          if (customerName != null && customerName.isNotEmpty) 'customerName': customerName,
-          if (feedback != null && feedback.isNotEmpty) 'feedback': feedback,
-          if (followUpDate != null) 'followUpDate': followUpDate,
-        }),
-      ).timeout(const Duration(seconds: 60));
+      );
+      request.headers['Authorization'] = 'Bearer $_token';
+      request.fields['phoneNumber'] = phoneNumber;
+      request.fields['callStatus'] = callStatus;
+      request.fields['callOutcome'] = callOutcome;
+      request.fields['duration'] = duration.toString();
+      if (customerName != null && customerName.isNotEmpty) {
+        request.fields['customerName'] = customerName;
+      }
+      if (feedback != null && feedback.isNotEmpty) {
+        request.fields['feedback'] = feedback;
+      }
+      if (followUpDate != null) {
+        request.fields['followUpDate'] = followUpDate;
+      }
 
-      final Map<String, dynamic> data = jsonDecode(response.body);
-      if (response.statusCode == 201) {
+      if (recordingPath != null && recordingPath.isNotEmpty) {
+        final file = File(recordingPath);
+        if (await file.exists()) {
+          request.files.add(
+            await http.MultipartFile.fromPath(
+              'recording',
+              file.path,
+              contentType: MediaType('audio', 'm4a'),
+            ),
+          );
+        }
+      }
+
+      final streamed = await request.send().timeout(const Duration(seconds: 60));
+      final responseBody = await streamed.stream.bytesToString();
+      final Map<String, dynamic> data = jsonDecode(responseBody);
+      if (streamed.statusCode == 201) {
         return {'success': true, 'data': data};
       } else {
-        if (response.statusCode == 401) await forceLogout();
+        if (streamed.statusCode == 401) await forceLogout();
         return {'success': false, 'error': data['error'] ?? 'Failed to save call log'};
       }
     } catch (e) {

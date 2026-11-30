@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
 import 'package:eazzio_telecaller/services/call_service.dart';
 import 'package:eazzio_telecaller/services/layout_service.dart';
+import 'package:eazzio_telecaller/services/recording_service.dart';
 
 class DirectCallScreen extends StatefulWidget {
   const DirectCallScreen({super.key});
@@ -18,7 +19,9 @@ class DirectCallScreen extends StatefulWidget {
 class _DirectCallScreenState extends State<DirectCallScreen>
     with SingleTickerProviderStateMixin {
   final CallService _callService = CallService();
+  final RecordingService _recordingService = RecordingService();
   late TabController _tabController;
+  String? _recordedFilePath;
 
   // ── Dial pad state ──
   final TextEditingController _phoneController = TextEditingController();
@@ -93,6 +96,11 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   Future<void> _onCallDisconnected() async {
     if (!_isCallActive && !_isDialing) return;
     _callDurationTimer?.cancel();
+
+    // Stop call recording if active
+    try {
+      _recordedFilePath = await _recordingService.stopRecording();
+    } catch (_) {}
 
     // Bring app to foreground
     try {
@@ -173,8 +181,15 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       _followUpDate = null;
     });
     _callStartTimestamp = DateTime.now().millisecondsSinceEpoch;
+    _recordedFilePath = null;
+    try {
+      await _recordingService.startRecording();
+    } catch (_) {}
     final launched = await _callService.dialNumber(phone);
     if (!launched) {
+      try {
+        await _recordingService.stopRecording();
+      } catch (_) {}
       setState(() => _isDialing = false);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -196,6 +211,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       customerName: _customerNameController.text.trim(),
       feedback: _feedbackController.text.trim(),
       followUpDate: _followUpDate?.toIso8601String(),
+      recordingPath: _recordedFilePath,
     );
 
     if (!mounted) return;

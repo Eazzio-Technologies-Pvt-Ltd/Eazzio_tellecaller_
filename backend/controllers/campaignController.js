@@ -131,6 +131,16 @@ exports.deleteCampaign = async (req, res) => {
       await db.query('DELETE FROM contacts WHERE campaign_id = $1', [campaignId]);
     }
 
+    // Reset contacts ID sequence to 1 if no contacts remain
+    try {
+      const countRes = await db.query('SELECT COUNT(*) AS cnt FROM contacts');
+      if (parseInt(countRes.rows[0]?.cnt || 0, 10) === 0) {
+        await db.query("SELECT setval(pg_get_serial_sequence('contacts', 'id'), 1, false)");
+      }
+    } catch (seqErr) {
+      console.error('Reset contacts sequence error:', seqErr.message);
+    }
+
     // 3. Delete the campaign itself
     await db.query('DELETE FROM campaigns WHERE id = $1', [campaignId]);
 
