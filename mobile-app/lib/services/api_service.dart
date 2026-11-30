@@ -29,6 +29,11 @@ class ApiService {
   static String? get token => _token;
   static bool get isAuthenticated => _token != null;
 
+  static Future<String> getCompanyRegNum() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString('company_reg_num') ?? '';
+  }
+
   // Clear only the local session (token + prefs) without hitting any API.
   // Used on app open to enforce fresh login every session.
   static Future<void> clearSessionOnly() async {
@@ -40,6 +45,7 @@ class ApiService {
     await prefs.remove('user_email');
     await prefs.remove('user_role');
     await prefs.remove('user_id');
+    await prefs.remove('company_reg_num');
   }
 
   // Force Logout session on session expiry or multi-device login
@@ -91,6 +97,7 @@ class ApiService {
         await prefs.setString('user_name', data['user']['name'] ?? '');
         await prefs.setString('user_email', data['user']['email'] ?? '');
         await prefs.setString('user_role', data['user']['role'] ?? '');
+        await prefs.setString('company_reg_num', data['user']['companyRegNum'] ?? '');
         return {'success': true, 'user': data['user']};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Login failed'};
@@ -117,6 +124,7 @@ class ApiService {
     await prefs.remove('user_name');
     await prefs.remove('user_email');
     await prefs.remove('user_role');
+    await prefs.remove('company_reg_num');
   }
 
   // Update caller status on server

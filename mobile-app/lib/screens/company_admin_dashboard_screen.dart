@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
@@ -38,6 +39,7 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
 
   // Loading States
   bool _isLoadingAll = false;
+  String _companyRegNum = '';
 
   @override
   void initState() {
@@ -50,6 +52,9 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
       setState(() {
         _searchQuery = _searchQueryController.text.trim().toLowerCase();
       });
+    });
+    ApiService.getCompanyRegNum().then((code) {
+      if (mounted && code.isNotEmpty) setState(() => _companyRegNum = code);
     });
     _fetchData();
   }
@@ -1092,18 +1097,149 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
               ],
             ),
             
-            // Premium Subscription Card
+            // Dark Navy Hero Company Card (matching modern mobile UI)
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0F172A),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'COMPANY WORKSPACE',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF94A3B8),
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _billing['name'] ?? 'Company Admin',
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          (_billing['planType'] ?? 'monthly').toString().toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF60A5FA),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  // Company Registration Code Pill (tap to copy)
+                  Builder(
+                    builder: (context) {
+                      final regCode = (_companyRegNum.isNotEmpty
+                              ? _companyRegNum
+                              : (_billing['reg_num'] ?? _billing['companyRegNum'] ?? ''))
+                          .toString();
+                      return InkWell(
+                        onTap: regCode.isEmpty
+                            ? null
+                            : () {
+                                Clipboard.setData(ClipboardData(text: regCode));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Copied Registration Code: $regCode'),
+                                    duration: const Duration(seconds: 2),
+                                  ),
+                                );
+                              },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: const Color(0xFF334155)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.verified_user_outlined, color: Color(0xFF34D399), size: 15),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Reg Code: ${regCode.isNotEmpty ? regCode : "N/A"}',
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              if (regCode.isNotEmpty) ...[
+                                const SizedBox(width: 8),
+                                const Icon(Icons.copy_rounded, color: Color(0xFF94A3B8), size: 14),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '$totalCalls calls logged',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                      ),
+                      Text(
+                        '${connectionRate.toStringAsFixed(0)}% connected',
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Color(0xFF60A5FA)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: (connectionRate / 100).clamp(0.0, 1.0),
+                      minHeight: 7,
+                      backgroundColor: const Color(0xFF1E293B),
+                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF10B981)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
             if (_billing.isNotEmpty) ...[
-              const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF007A78), Color(0xFF0D9488)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(12),
+                  color: isDark ? const Color(0xFF12131A) : Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1116,22 +1252,22 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                           children: [
                             Text(
                               _billing['name'] ?? 'Workspace',
-                              style: const TextStyle(
-                                fontSize: 16,
+                              style: TextStyle(
+                                fontSize: 15,
                                 fontWeight: FontWeight.bold,
-                                color: Colors.white,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
                               ),
                             ),
                             const SizedBox(height: 2),
                             const Row(
                               children: [
-                                Icon(Icons.check_circle_outline, color: Colors.white70, size: 11),
+                                Icon(Icons.check_circle_outline, color: Color(0xFF10B981), size: 12),
                                 SizedBox(width: 4),
                                 Text(
                                   'Active Enterprise Hub',
                                   style: TextStyle(
-                                    fontSize: 9.5,
-                                    color: Colors.white70,
+                                    fontSize: 10.5,
+                                    color: Color(0xFF10B981),
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
@@ -1140,24 +1276,24 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                           ],
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(6),
+                            color: const Color(0xFFEEF2FF),
+                            borderRadius: BorderRadius.circular(12),
                           ),
                           child: Text(
                             (_billing['planType'] ?? 'monthly').toString().toUpperCase(),
                             style: const TextStyle(
-                              fontSize: 9,
+                              fontSize: 10,
                               fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                              color: Color(0xFF4F46E5),
                             ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 16),
-                    const Divider(color: Colors.white24, height: 1),
+                    const SizedBox(height: 12),
+                    Divider(color: isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0), height: 1),
                     const SizedBox(height: 16),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1179,19 +1315,19 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text(
+                          Text(
                             'Subscription Renews:',
                             style: TextStyle(
-                              fontSize: 10,
-                              color: Colors.white70,
+                              fontSize: 11,
+                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
                             ),
                           ),
                           Text(
                             _formatDate(_billing['subscriptionEnd']),
-                            style: const TextStyle(
-                              fontSize: 10,
+                            style: TextStyle(
+                              fontSize: 11,
                               fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                              color: isDark ? Colors.white : const Color(0xFF0F172A),
                             ),
                           ),
                         ],
@@ -1818,69 +1954,98 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                 Color statusColor;
                 switch (status.toLowerCase()) {
                   case 'connected':
+                  case 'answered':
                   case 'received':
                   case 'completed':
                     statusIcon = Icons.call_received;
                     statusColor = const Color(0xFF10B981);
                     break;
                   case 'missed':
+                  case 'not_answered':
                     statusIcon = Icons.call_missed;
                     statusColor = const Color(0xFFEF4444);
                     break;
                   case 'non-connected':
+                  case 'busy':
+                  case 'switched_off':
                   default:
                     statusIcon = Icons.call_missed_outgoing;
                     statusColor = const Color(0xFFF59E0B);
                 }
 
+                final String callingSource = (log['calling_source'] ?? 'company_lead').toString().toLowerCase();
+                final String sourceLabel = callingSource == 'calling_pad'
+                    ? 'Calling Pad'
+                    : (callingSource == 'own_lead' ? 'Own Lead' : 'Company Lead');
+                final Color sourceColor = callingSource == 'calling_pad'
+                    ? const Color(0xFF2563EB)
+                    : (callingSource == 'own_lead' ? const Color(0xFF059669) : const Color(0xFF7C3AED));
+                final Color sourceBg = callingSource == 'calling_pad'
+                    ? const Color(0xFFDBEAFE)
+                    : (callingSource == 'own_lead' ? const Color(0xFFDCFCE7) : const Color(0xFFF3E8FF));
+
                 return Container(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
                     color: isDark ? const Color(0xFF12131A) : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB)),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0)),
                   ),
-                  child: Row(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Status Circle Icon
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: statusColor.withOpacity(0.08),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(statusIcon, color: statusColor, size: 18),
-                      ),
-                      const SizedBox(width: 12),
-
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    log['contact_name'] ?? 'Unknown Contact',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 14,
-                                      color: isDark ? Colors.white : const Color(0xFF111827),
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  _formatDate(log['called_at'] ?? ''),
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-                                  ),
-                                ),
-                              ],
+                      // Calling Source badge at the top of the call record
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: isDark ? sourceColor.withOpacity(0.18) : sourceBg,
+                              borderRadius: BorderRadius.circular(12),
                             ),
-                            const SizedBox(height: 2),
+                            child: Text(
+                              sourceLabel,
+                              style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: sourceColor),
+                            ),
+                          ),
+                          Text(
+                            _formatDate(log['called_at'] ?? ''),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Status Circle Icon
+                          Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: statusColor.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Icon(statusIcon, color: statusColor, size: 18),
+                          ),
+                          const SizedBox(width: 12),
+
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  log['contact_name'] ?? log['contact_phone'] ?? 'Unknown Contact',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
                             Text(
                               'Phone: ${log['contact_phone'] ?? 'No number'}',
                               style: const TextStyle(fontSize: 12),
@@ -1945,7 +2110,9 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
                       ),
                     ],
                   ),
-                );
+                ],
+              ),
+            );
               },
             ),
     );
@@ -1957,24 +2124,60 @@ class _CompanyAdminDashboardScreenState extends State<CompanyAdminDashboardScree
     final isDark = Theme.of(context).brightness == Brightness.dark;
     
     // Header Colors
-    final headerBg = isDark ? const Color(0xFF0A0B10) : const Color(0xFFF3F4F6);
-    final textColor = isDark ? Colors.white : const Color(0xFF111827);
+    final headerBg = isDark ? const Color(0xFF12131A) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
-    const String tabTitle = "Dashboard";
+    final String tabTitle = _tabController.index == 0
+        ? 'Dashboard'
+        : (_tabController.index == 1
+            ? 'Telecallers'
+            : (_tabController.index == 2
+                ? 'Campaigns'
+                : (_tabController.index == 3 ? 'Call Logs' : 'Transfers')));
+    final regCode = (_companyRegNum.isNotEmpty
+            ? _companyRegNum
+            : (_billing['reg_num'] ?? _billing['companyRegNum'] ?? ''))
+        .toString();
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF0A0B10) : const Color(0xFFF9FAFB),
+      backgroundColor: isDark ? const Color(0xFF0A0B10) : const Color(0xFFF8FAFC),
       drawer: Drawer(
         child: ListView(
           padding: EdgeInsets.zero,
           children: [
             DrawerHeader(
-              decoration: BoxDecoration(color: Theme.of(context).primaryColor),
+              decoration: const BoxDecoration(color: Color(0xFF0F172A)),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  Text(_billing['name'] ?? 'Admin Workspace', style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+                  Text(_billing['name'] ?? 'Admin Workspace', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 6),
+                  if (regCode.isNotEmpty)
+                    InkWell(
+                      onTap: () {
+                        Clipboard.setData(ClipboardData(text: regCode));
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Copied Registration Code: $regCode')),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text('Reg Code: $regCode', style: const TextStyle(color: Color(0xFF60A5FA), fontSize: 12, fontWeight: FontWeight.w700)),
+                            const SizedBox(width: 6),
+                            const Icon(Icons.copy_rounded, color: Color(0xFF94A3B8), size: 13),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

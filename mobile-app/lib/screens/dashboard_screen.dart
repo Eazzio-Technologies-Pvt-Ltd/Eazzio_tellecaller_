@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:call_log/call_log.dart';
 import 'package:phone_state/phone_state.dart';
@@ -2941,96 +2942,139 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   }
 
   Widget _buildSettingsTab(ResponsiveLayout layout, bool isDark) {
-    final textColor = isDark ? Colors.white : const Color(0xFF111827);
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
     final cardColor = isDark ? const Color(0xFF12131A) : Colors.white;
+    final borderColor = isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0);
     final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final sectionStyle = TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w700,
+      color: subtextColor,
+      letterSpacing: 1.0,
+    );
+
+    final selectedSimName = _availableSims.isNotEmpty
+        ? (_availableSims.first['carrierName']?.toString() ?? 'Ask every time')
+        : 'Ask every time';
 
     return SingleChildScrollView(
-      padding: EdgeInsets.all(layout.scale(12.0, 16.0)),
+      padding: EdgeInsets.all(layout.scale(14.0, 18.0)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_permissionDenied) _buildPermissionWarningBanner(),
-          if (_permissionDenied) SizedBox(height: layout.spacing),
-          _buildSimSelectionCard(),
-          SizedBox(height: layout.spacing),
-          // Default Dialer Selection Option
-          InkWell(
-            onTap: _isDefaultDialer ? null : _requestDefaultDialer,
-            borderRadius: BorderRadius.circular(layout.cardRadius),
-            child: Container(
-              padding: EdgeInsets.all(layout.scale(12.0, 14.0)),
-              decoration: BoxDecoration(
-                color: cardColor,
-                borderRadius: BorderRadius.circular(layout.cardRadius),
-                border: Border.all(
-                  color: _isDefaultDialer
-                      ? const Color(0xFF10B981)
-                      : (isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB)),
-                  width: 1,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    _isDefaultDialer ? Icons.check_circle_rounded : Icons.dialer_sip_rounded,
-                    color: _isDefaultDialer ? const Color(0xFF10B981) : const Color(0xFF6366F1),
-                    size: 24,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Default Dialer: Eazzio Telecaller',
-                          style: TextStyle(
-                            color: textColor,
-                            fontWeight: FontWeight.w600,
-                            fontSize: layout.scale(13.0, 14.0),
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _isDefaultDialer ? 'Selected as default dialer' : 'Tap to select Eazzio Telecaller as default',
-                          style: TextStyle(
-                            color: _isDefaultDialer ? const Color(0xFF10B981) : subtextColor,
-                            fontSize: layout.scale(11.0, 12.0),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (!_isDefaultDialer)
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          SizedBox(height: layout.spacing),
+          if (_permissionDenied) ...[
+            _buildPermissionWarningBanner(),
+            const SizedBox(height: 14),
+          ],
+          Text('CALLING', style: sectionStyle),
+          const SizedBox(height: 8),
           Container(
             decoration: BoxDecoration(
               color: cardColor,
-              borderRadius: BorderRadius.circular(layout.cardRadius),
-              border: Border.all(
-                color: isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB),
-                width: 1,
-              ),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: borderColor),
             ),
             child: Column(
               children: [
                 ListTile(
-                  leading: Icon(
-                    isDark ? Icons.light_mode_rounded : Icons.dark_mode_outlined,
-                    color: isDark ? Colors.amber : const Color(0xFF6366F1),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0x1A6366F1) : const Color(0xFFEEF2FF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.sim_card_outlined, color: Color(0xFF6366F1), size: 20),
                   ),
-                  title: Text(
-                    isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-                    style: TextStyle(color: textColor, fontWeight: FontWeight.w600),
+                  title: Text('Calling SIM', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+                  subtitle: Text(selectedSimName, style: TextStyle(color: subtextColor, fontSize: 12)),
+                  trailing: InkWell(
+                    onTap: _loadingSims ? null : _fetchAndSelectSim,
+                    borderRadius: BorderRadius.circular(20),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: borderColor),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _loadingSims ? '...' : 'Change',
+                            style: const TextStyle(color: Color(0xFF6366F1), fontWeight: FontWeight.w600, fontSize: 12),
+                          ),
+                          const SizedBox(width: 2),
+                          const Icon(Icons.keyboard_arrow_down_rounded, color: Color(0xFF6366F1), size: 16),
+                        ],
+                      ),
+                    ),
                   ),
+                  onTap: _loadingSims ? null : _fetchAndSelectSim,
+                ),
+                Divider(color: borderColor, height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: _isDefaultDialer
+                          ? (isDark ? const Color(0x1A10B981) : const Color(0xFFDCFCE7))
+                          : (isDark ? const Color(0x1AF59E0B) : const Color(0xFFFEF3C7)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      _isDefaultDialer ? Icons.check_rounded : Icons.phone_forwarded_rounded,
+                      color: _isDefaultDialer ? const Color(0xFF059669) : const Color(0xFFD97706),
+                      size: 20,
+                    ),
+                  ),
+                  title: Text('Default dialer', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+                  subtitle: Text(
+                    _isDefaultDialer ? 'Eazzio Telecaller is set' : 'Tap to set Eazzio Telecaller',
+                    style: TextStyle(
+                      color: _isDefaultDialer ? const Color(0xFF059669) : const Color(0xFFD97706),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  trailing: _isDefaultDialer
+                      ? null
+                      : Icon(Icons.chevron_right_rounded, color: subtextColor),
+                  onTap: _isDefaultDialer ? null : _requestDefaultDialer,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+          Text('PREFERENCES', style: sectionStyle),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: borderColor),
+            ),
+            child: Column(
+              children: [
+                ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0x1AA855F7) : const Color(0xFFF3E8FF),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      isDark ? Icons.light_mode_rounded : Icons.dark_mode_outlined,
+                      color: isDark ? Colors.amber : const Color(0xFF7C3AED),
+                      size: 20,
+                    ),
+                  ),
+                  title: Text('Dark mode', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
                   trailing: Switch(
                     value: isDark,
                     activeColor: const Color(0xFF6366F1),
@@ -3047,344 +3091,453 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                     },
                   ),
                 ),
-                Divider(color: isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB), height: 1),
+                Divider(color: borderColor, height: 1, indent: 16, endIndent: 16),
                 ListTile(
-                  leading: const Icon(Icons.timer_rounded, color: Color(0xFF6366F1)),
-                  title: Text(
-                    'Lead Holding Period',
-                    style: TextStyle(color: textColor, fontWeight: FontWeight.w600),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0x1AF59E0B) : const Color(0xFFFEF3C7),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.access_time_rounded, color: Color(0xFFD97706), size: 20),
                   ),
+                  title: Text('Lead holding period', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+                  subtitle: Text('Set by your admin', style: TextStyle(color: subtextColor, fontSize: 12)),
                   trailing: Text(
-                    '$_leadHoldingPeriod Days',
-                    style: TextStyle(color: subtextColor, fontWeight: FontWeight.bold, fontSize: 13),
+                    '$_leadHoldingPeriod days',
+                    style: TextStyle(color: textColor, fontWeight: FontWeight.w700, fontSize: 13),
                   ),
                   onTap: _showLeadHoldingPeriodDialog,
-                ),
-                Divider(color: isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB), height: 1),
-                ListTile(
-                  leading: const Icon(Icons.bar_chart_rounded, color: Color(0xFF10B981)),
-                  title: Text(
-                    'Call Report',
-                    style: TextStyle(color: textColor, fontWeight: FontWeight.w600),
-                  ),
-                  trailing: Icon(
-                    Icons.chevron_right_rounded,
-                    color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-                  ),
-                  onTap: _showCallReportDialog,
-                ),
-                Divider(color: isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB), height: 1),
-                ListTile(
-                  leading: const Icon(Icons.power_settings_new_rounded, color: Colors.redAccent),
-                  title: Text(
-                    'Log Out',
-                    style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
-                  ),
-                  onTap: _handleLogout,
                 ),
               ],
             ),
           ),
-          SizedBox(height: layout.spacing),
+          const SizedBox(height: 20),
+          Text('REPORTS', style: sectionStyle),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: borderColor),
+            ),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              leading: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0x1A3B82F6) : const Color(0xFFDBEAFE),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.bar_chart_rounded, color: Color(0xFF2563EB), size: 20),
+              ),
+              title: Text('Call report', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+              trailing: Icon(Icons.chevron_right_rounded, color: subtextColor),
+              onTap: _showCallReportDialog,
+            ),
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: _handleLogout,
+            icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
+            label: const Text(
+              'Log out',
+              style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.w700, fontSize: 14),
+            ),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              side: BorderSide(color: isDark ? const Color(0xFF7F1D1D) : const Color(0xFFFECACA)),
+              backgroundColor: cardColor,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+          ),
+          const SizedBox(height: 16),
           Center(
             child: Text(
               'Eazzio Telecaller v1.0.0',
               style: TextStyle(color: subtextColor, fontSize: 12),
             ),
           ),
+          const SizedBox(height: 12),
         ],
       ),
     );
   }
 
   Widget _buildWorkspaceTab(ResponsiveLayout layout, bool isDark) {
-    final mutedColor = isDark ? const Color(0xFF6B7280) : const Color(0xFF94A3B8);
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final cardColor = isDark ? const Color(0xFF12131A) : Colors.white;
+    final borderColor = isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0);
+
+    final bool isOnBreak = _telemetry.currentState == TelemetryState.onBreak;
+    final bool isActive = _telemetry.isActive;
+    final String statusLabel = isOnBreak ? 'On break' : (isActive ? 'On shift' : 'Off shift');
+    final Color statusBg = isOnBreak
+        ? const Color(0xFFFEF3C7)
+        : (isActive ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9));
+    final Color statusFg = isOnBreak
+        ? const Color(0xFFD97706)
+        : (isActive ? const Color(0xFF15803D) : const Color(0xFF64748B));
+
+    final int targetSecs = (_telemetry.workTimeLimitHours > 0 ? _telemetry.workTimeLimitHours : 6) * 3600;
+    final double workRatio = (_telemetry.workingTime / targetSecs).clamp(0.0, 1.0);
+    final int workPercent = (workRatio * 100).round();
+
+    final int totalTime = _telemetry.talkTime + _telemetry.breakTime + _telemetry.idleTime;
+    final int talkFlex = totalTime > 0 ? ((_telemetry.talkTime / totalTime) * 100).round().clamp(1, 100) : 0;
+    final int breakFlex = totalTime > 0 ? ((_telemetry.breakTime / totalTime) * 100).round().clamp(1, 100) : 0;
+    final int idleFlex = totalTime > 0 ? ((_telemetry.idleTime / totalTime) * 100).round().clamp(1, 100) : 0;
+
+    final int totalCallsToday = _telemetry.connectedCalls + _telemetry.nonConnectedCalls + _telemetry.receivedCalls + _telemetry.missedCalls;
+    final int totalDurationToday = _telemetry.connectedDuration + _telemetry.receivedDuration;
+    final String todayHeaderDate = DateFormat('EEE, d MMM').format(DateTime.now());
+
+    String formatCompact(int secs) {
+      final h = secs ~/ 3600;
+      final m = (secs % 3600) ~/ 60;
+      if (h > 0) return '${h}h ${m}m';
+      return '${m}m';
+    }
+
+    Widget buildMiniStat(String title, String val, String sub, Color valColor) {
+      return Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          decoration: BoxDecoration(
+            color: cardColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: borderColor),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: TextStyle(fontSize: 12, color: subtextColor, fontWeight: FontWeight.w500)),
+              const SizedBox(height: 6),
+              Text(val, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: valColor)),
+              const SizedBox(height: 2),
+              Text(sub, style: TextStyle(fontSize: 11, color: subtextColor)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget buildCallRow({
+      required IconData icon,
+      required Color iconColor,
+      required Color iconBg,
+      required String title,
+      required String subtitle,
+      required int count,
+      required Color countColor,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(11)),
+              child: Icon(icon, color: iconColor, size: 19),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: textColor)),
+                  const SizedBox(height: 1),
+                  Text(subtitle, style: TextStyle(fontSize: 11.5, color: subtextColor)),
+                ],
+              ),
+            ),
+            Text('$count', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: countColor)),
+          ],
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
           physics: const ClampingScrollPhysics(),
           child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: constraints.maxHeight,
-            ),
-            child: IntrinsicHeight(
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: layout.scale(12.0, 16.0),
-                  vertical: layout.scale(8.0, 12.0),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_permissionDenied) ...[
-                      _buildPermissionWarningBanner(),
-                      SizedBox(height: layout.scale(8.0, 12.0)),
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: layout.scale(14.0, 18.0),
+                vertical: layout.scale(10.0, 14.0),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_permissionDenied) ...[
+                    _buildPermissionWarningBanner(),
+                    const SizedBox(height: 12),
+                  ],
+                  // ── Header: Date + My Shift + Status Pill ──
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(todayHeaderDate, style: TextStyle(fontSize: 12, color: subtextColor, fontWeight: FontWeight.w500)),
+                          const SizedBox(height: 2),
+                          Text('My Shift', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: textColor)),
+                        ],
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(color: statusBg, borderRadius: BorderRadius.circular(20)),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(width: 7, height: 7, decoration: BoxDecoration(color: statusFg, shape: BoxShape.circle)),
+                            const SizedBox(width: 6),
+                            Text(statusLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: statusFg)),
+                          ],
+                        ),
+                      ),
                     ],
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'TELEMETRY METRICS',
-                          style: TextStyle(
-                            fontSize: layout.fontSizeCaption,
-                            fontWeight: FontWeight.bold,
-                            color: mutedColor,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                        SizedBox(height: layout.scale(8.0, 10.0)),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildTimerCard(
-                                title: 'Work Time',
-                                value: _formatDuration(_telemetry.workingTime),
-                                target: '${_telemetry.workTimeLimitHours}h',
-                                progress: _telemetry.workingTime / (_telemetry.workTimeLimitHours * 3600),
-                                valueColor: const Color(0xFF6366F1),
-                                icon: Icons.access_time_rounded,
-                                context: context,
-                              ),
-                            ),
-                            SizedBox(width: layout.scale(8.0, 12.0)),
-                            Expanded(
-                              child: _buildTimerCard(
-                                title: 'Talk Time',
-                                value: _formatDuration(_telemetry.talkTime),
-                                target: '${_telemetry.talkTimeLimitHours}h',
-                                progress: _telemetry.talkTime / (_telemetry.talkTimeLimitHours * 3600),
-                                valueColor: const Color(0xFF10B981),
-                                icon: Icons.phone_in_talk_rounded,
-                                context: context,
-                              ),
-                            ),
-                          ],
-                        ),
-                        SizedBox(height: layout.scale(8.0, 12.0)),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _buildTimerCard(
-                                title: 'Break Time',
-                                value: _formatDuration(_telemetry.breakTime),
-                                target: '2h',
-                                progress: _telemetry.breakTime / 7200,
-                                valueColor: const Color(0xFFA855F7),
-                                icon: Icons.coffee_rounded,
-                                context: context,
-                              ),
-                            ),
-                            SizedBox(width: layout.scale(8.0, 12.0)),
-                            Expanded(
-                              child: _buildTimerCard(
-                                title: 'Idle Time',
-                                value: _formatDuration(_telemetry.idleTime),
-                                target: 'â€”',
-                                progress: null,
-                                valueColor: const Color(0xFFF59E0B),
-                                icon: Icons.hourglass_empty_rounded,
-                                context: context,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: layout.spacing),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'CALL OUTCOMES TODAY',
-                          style: TextStyle(
-                            fontSize: layout.fontSizeCaption,
-                            fontWeight: FontWeight.bold,
-                            color: mutedColor,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                        SizedBox(height: layout.scale(8.0, 10.0)),
-                        Column(
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _buildCallCounter(
-                                    label: 'Connected',
-                                    count: _telemetry.connectedCalls,
-                                    durationSeconds: _telemetry.connectedDuration,
-                                    baseColor: isDark ? const Color(0xFF34D399) : const Color(0xFF059669),
-                                    badgeBgColor: isDark ? const Color(0x1A34D399) : const Color(0xFFE6F4EA),
-                                    icon: Icons.phone_callback_rounded,
-                                    context: context,
-                                    isDark: isDark,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _buildCallCounter(
-                                    label: 'Non-Connected',
-                                    count: _telemetry.nonConnectedCalls,
-                                    durationSeconds: _telemetry.nonConnectedDuration,
-                                    baseColor: isDark ? const Color(0xFFFB923C) : const Color(0xFFD97706),
-                                    badgeBgColor: isDark ? const Color(0x1AFB923C) : const Color(0xFFFEF3C7),
-                                    icon: Icons.phone_paused_rounded,
-                                    context: context,
-                                    isDark: isDark,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: _buildCallCounter(
-                                    label: 'Received',
-                                    count: _telemetry.receivedCalls,
-                                    durationSeconds: _telemetry.receivedDuration,
-                                    baseColor: isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7),
-                                    badgeBgColor: isDark ? const Color(0x1A38BDF8) : const Color(0xFFE0F2FE),
-                                    icon: Icons.call_received_rounded,
-                                    context: context,
-                                    isDark: isDark,
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: _buildCallCounter(
-                                    label: 'Missed',
-                                    count: _telemetry.missedCalls,
-                                    durationSeconds: _telemetry.missedDuration,
-                                    baseColor: isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626),
-                                    badgeBgColor: isDark ? const Color(0x1AF87171) : const Color(0xFFFEE2E2),
-                                    icon: Icons.call_missed_rounded,
-                                    context: context,
-                                    isDark: isDark,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: layout.spacing),
-                    const Spacer(),
-                    SizedBox(height: layout.spacing),
-                    // â”€â”€ Start / Break / End Controls â”€â”€
-                    Row(
-                      children: [
-                        // START button
-                        Expanded(
-                          flex: 3,
-                          child: Container(
-                            height: layout.scale(52.0, 60.0),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF6366F1).withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(layout.cardRadius),
-                              border: Border.all(color: const Color(0xFF6366F1).withOpacity(0.5)),
-                            ),
-                            child: ElevatedButton.icon(
-                              onPressed: () {
-                                _telemetry.startSession();
-                                Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => const CallingScreen()),
-                                );
-                              },
-                              icon: Icon(Icons.play_circle_filled_rounded, size: layout.scale(18.0, 20.0), color: const Color(0xFF6366F1)),
-                              label: Text(
-                                'Start',
-                                style: TextStyle(fontSize: layout.fontSizeHeading, fontWeight: FontWeight.bold, color: const Color(0xFF6366F1)),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                shadowColor: Colors.transparent,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(layout.cardRadius)),
-                                padding: EdgeInsets.symmetric(vertical: layout.scale(12.0, 14.0)),
-                              ),
-                            ),
-                          ),
-                        ),
-                        SizedBox(width: layout.scale(8.0, 10.0)),
+                  ),
+                  const SizedBox(height: 14),
 
-                        // BREAK button
-                        Expanded(
-                          flex: 2,
-                          child: Container(
-                            height: layout.scale(52.0, 60.0),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFA855F7).withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(layout.cardRadius),
-                              border: Border.all(color: const Color(0xFFA855F7).withOpacity(0.5)),
+                  // ── Hero Dark Navy Work Time Card ──
+                  Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F172A),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'WORK TIME',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8), letterSpacing: 1.0),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _formatDuration(_telemetry.workingTime),
+                                  style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800, color: Colors.white),
+                                ),
+                              ],
                             ),
-                            child: ElevatedButton.icon(
-                              onPressed: () {
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const SizedBox(height: 10),
+                                Text('Target ${_telemetry.workTimeLimitHours}h', style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
+                                const SizedBox(height: 2),
+                                Text('$workPercent%', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Color(0xFF60A5FA))),
+                              ],
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            height: 8,
+                            color: const Color(0xFF1E293B),
+                            child: Row(
+                              children: [
+                                if (totalTime > 0) ...[
+                                  if (_telemetry.talkTime > 0)
+                                    Flexible(flex: talkFlex, child: Container(color: const Color(0xFF10B981))),
+                                  if (_telemetry.breakTime > 0)
+                                    Flexible(flex: breakFlex, child: Container(color: const Color(0xFFF59E0B))),
+                                  if (_telemetry.idleTime > 0)
+                                    Flexible(flex: idleFlex, child: Container(color: const Color(0xFF64748B))),
+                                ],
+                                Flexible(
+                                  flex: ((1.0 - workRatio) * 100).round().clamp(1, 100),
+                                  child: const SizedBox.expand(),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Container(width: 7, height: 7, decoration: const BoxDecoration(color: Color(0xFF10B981), shape: BoxShape.circle)),
+                            const SizedBox(width: 5),
+                            const Text('Talk', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
+                            const SizedBox(width: 14),
+                            Container(width: 7, height: 7, decoration: const BoxDecoration(color: Color(0xFFF59E0B), shape: BoxShape.circle)),
+                            const SizedBox(width: 5),
+                            const Text('Break', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
+                            const SizedBox(width: 14),
+                            Container(width: 7, height: 7, decoration: const BoxDecoration(color: Color(0xFF64748B), shape: BoxShape.circle)),
+                            const SizedBox(width: 5),
+                            const Text('Idle', style: TextStyle(fontSize: 11.5, color: Color(0xFF94A3B8))),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // ── 3 Metric Mini Cards ──
+                  Row(
+                    children: [
+                      buildMiniStat('Talk', formatCompact(_telemetry.talkTime), 'of ${_telemetry.talkTimeLimitHours}h', const Color(0xFF059669)),
+                      const SizedBox(width: 10),
+                      buildMiniStat('Break', formatCompact(_telemetry.breakTime), 'of 2h', const Color(0xFFD97706)),
+                      const SizedBox(width: 10),
+                      buildMiniStat('Idle', formatCompact(_telemetry.idleTime), 'no limit', textColor),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  // ── Calls Today Card ──
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: cardColor,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text('Calls today', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: textColor)),
+                            Text(
+                              '$totalCallsToday total · ${totalDurationToday}s',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: subtextColor),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        buildCallRow(
+                          icon: Icons.phone_in_talk_rounded,
+                          iconColor: const Color(0xFF059669),
+                          iconBg: isDark ? const Color(0x1A10B981) : const Color(0xFFDCFCE7),
+                          title: 'Connected',
+                          subtitle: '${_telemetry.connectedDuration}s talk time',
+                          count: _telemetry.connectedCalls,
+                          countColor: const Color(0xFF059669),
+                        ),
+                        buildCallRow(
+                          icon: Icons.phone_paused_rounded,
+                          iconColor: const Color(0xFFD97706),
+                          iconBg: isDark ? const Color(0x1AF59E0B) : const Color(0xFFFEF3C7),
+                          title: 'Not connected',
+                          subtitle: '${_telemetry.nonConnectedDuration}s ringing',
+                          count: _telemetry.nonConnectedCalls,
+                          countColor: const Color(0xFFD97706),
+                        ),
+                        buildCallRow(
+                          icon: Icons.call_received_rounded,
+                          iconColor: const Color(0xFF2563EB),
+                          iconBg: isDark ? const Color(0x1A3B82F6) : const Color(0xFFDBEAFE),
+                          title: 'Received',
+                          subtitle: '${_telemetry.receivedDuration}s talk time',
+                          count: _telemetry.receivedCalls,
+                          countColor: const Color(0xFF2563EB),
+                        ),
+                        buildCallRow(
+                          icon: Icons.phone_missed_rounded,
+                          iconColor: const Color(0xFFDC2626),
+                          iconBg: isDark ? const Color(0x1AEF4444) : const Color(0xFFFEE2E2),
+                          title: 'Missed',
+                          subtitle: 'Call back pending',
+                          count: _telemetry.missedCalls,
+                          countColor: const Color(0xFFDC2626),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // ── Bottom Action Controls ──
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: SizedBox(
+                          height: 52,
+                          child: ElevatedButton.icon(
+                            onPressed: () {
+                              if (!isActive) {
+                                _telemetry.startSession();
+                                Navigator.push(context, MaterialPageRoute(builder: (_) => const CallingScreen()));
+                              } else if (isOnBreak) {
+                                _telemetry.setBreakState(false);
+                                setState(() {});
+                              } else {
                                 _telemetry.setBreakState(true);
+                                setState(() {});
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
-                                    content: Text('â˜• Break started â€” timer is running'),
-                                    backgroundColor: Color(0xFFA855F7),
+                                    content: Text('Break started — timer is running'),
+                                    backgroundColor: Color(0xFF0F172A),
                                     duration: Duration(seconds: 2),
                                   ),
                                 );
-                              },
-                              icon: Icon(Icons.coffee_rounded, size: layout.scale(16.0, 18.0), color: const Color(0xFFA855F7)),
-                              label: Text(
-                                'Break',
-                                style: TextStyle(fontSize: layout.fontSizeBody, fontWeight: FontWeight.bold, color: const Color(0xFFA855F7)),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                shadowColor: Colors.transparent,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(layout.cardRadius)),
-                                padding: EdgeInsets.symmetric(vertical: layout.scale(12.0, 14.0)),
-                              ),
+                              }
+                            },
+                            icon: Icon(
+                              !isActive
+                                  ? Icons.play_arrow_rounded
+                                  : (isOnBreak ? Icons.play_arrow_rounded : Icons.pause_rounded),
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            label: Text(
+                              !isActive ? 'Start shift' : (isOnBreak ? 'Resume shift' : 'Take a break'),
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 15),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: isDark ? const Color(0xFF6366F1) : const Color(0xFF0F172A),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              elevation: 0,
                             ),
                           ),
                         ),
-                        SizedBox(width: layout.scale(8.0, 10.0)),
-
-                        // END button
-                        Expanded(
-                          flex: 2,
-                          child: Container(
-                            height: layout.scale(52.0, 60.0),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFEF4444).withOpacity(0.10),
-                              borderRadius: BorderRadius.circular(layout.cardRadius),
-                              border: Border.all(color: const Color(0xFFEF4444).withOpacity(0.4)),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 1,
+                        child: SizedBox(
+                          height: 52,
+                          child: OutlinedButton(
+                            onPressed: () async {
+                              await _telemetry.stopSession();
+                              ApiService.logout();
+                              if (mounted) {
+                                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                              }
+                            },
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(color: isDark ? const Color(0xFF7F1D1D) : const Color(0xFFFECACA)),
+                              backgroundColor: cardColor,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                             ),
-                            child: ElevatedButton.icon(
-                              onPressed: () async {
-                                await _telemetry.stopSession();
-                                ApiService.logout();
-                                if (mounted) {
-                                  Navigator.pushReplacement(
-                                    context,
-                                    MaterialPageRoute(builder: (_) => const LoginScreen()),
-                                  );
-                                }
-                              },
-                              icon: Icon(Icons.power_settings_new_rounded, size: layout.scale(16.0, 18.0), color: const Color(0xFFEF4444)),
-                              label: Text(
-                                'End',
-                                style: TextStyle(fontSize: layout.fontSizeBody, fontWeight: FontWeight.bold, color: const Color(0xFFEF4444)),
-                              ),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                shadowColor: Colors.transparent,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(layout.cardRadius)),
-                                padding: EdgeInsets.symmetric(vertical: layout.scale(12.0, 14.0)),
-                              ),
-                            ),
+                            child: const Text('End', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700, fontSize: 15)),
                           ),
                         ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
@@ -3402,37 +3555,47 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     final textColor = isDark ? Colors.white : const Color(0xFF111827);
 
     return Scaffold(
-      backgroundColor: bgColor,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        elevation: 0,
-        title: Text(
-          _currentTabIndex == 0
-              ? 'Caller Dashboard'
-              : (_currentTabIndex == 1
-                  ? 'Lead Manager'
-                  : (_currentTabIndex == 2 ? 'My Profile' : 'Settings')),          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: textColor,
-            fontSize: layout.fontSizeTitle,
-          ),
-        ),
-        actions: _currentTabIndex == 1
-            ? [
-                IconButton(
-                  icon: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF6366F1)),
-                  tooltip: 'Add Lead',
-                  onPressed: _showAddLeadDialog,
+      backgroundColor: isDark ? const Color(0xFF0A0B10) : const Color(0xFFF8FAFC),
+      appBar: _currentTabIndex == 0
+          ? null
+          : AppBar(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              title: Text(
+                _currentTabIndex == 1
+                    ? 'Leads'
+                    : (_currentTabIndex == 2 ? 'Profile' : 'Settings'),
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: textColor,
+                  fontSize: 24,
                 ),
-                IconButton(
-                  icon: const Icon(Icons.refresh_rounded, color: Color(0xFF6366F1)),
-                  tooltip: 'Refresh',
-                  onPressed: _loadLeadManagerData,
-                ),
-              ]
-            : null,
-      ),
+              ),
+              actions: _currentTabIndex == 1
+                  ? [
+                      IconButton(
+                        icon: Icon(Icons.refresh_rounded, color: textColor),
+                        tooltip: 'Refresh',
+                        onPressed: _loadLeadManagerData,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: ElevatedButton.icon(
+                          onPressed: _showAddLeadDialog,
+                          icon: const Icon(Icons.add_rounded, size: 18, color: Colors.white),
+                          label: const Text('Add lead', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF4F46E5),
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                          ),
+                        ),
+                      ),
+                    ]
+                  : null,
+            ),
       body: SafeArea(
         child: _buildActiveTab(layout, isDark),
       ),

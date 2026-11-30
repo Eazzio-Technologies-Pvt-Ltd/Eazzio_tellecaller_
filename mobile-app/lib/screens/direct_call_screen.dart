@@ -278,32 +278,57 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = isDark ? const Color(0xFF0A0B10) : const Color(0xFFF9FAFB);
+    final bgColor = isDark ? const Color(0xFF0A0B10) : const Color(0xFFF8FAFC);
     final cardColor = isDark ? const Color(0xFF12131A) : Colors.white;
-    final textColor = isDark ? Colors.white : const Color(0xFF111827);
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Scaffold(
       backgroundColor: bgColor,
       appBar: AppBar(
         backgroundColor: cardColor,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        title: Text('Direct Calling', style: TextStyle(color: textColor, fontWeight: FontWeight.bold)),
-        bottom: TabBar(
-          controller: _tabController,
-          labelColor: const Color(0xFF6366F1),
-          unselectedLabelColor: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280),
-          indicatorColor: const Color(0xFF6366F1),
-          tabs: const [
-            Tab(icon: Icon(Icons.dialpad_rounded), text: 'Dial Pad'),
-            Tab(icon: Icon(Icons.history_rounded), text: 'Call History'),
-          ],
-        ),
+        title: Text('Direct Calling', style: TextStyle(color: textColor, fontWeight: FontWeight.w800, fontSize: 19)),
       ),
-      body: TabBarView(
-        controller: _tabController,
+      body: Column(
         children: [
-          _buildDialPadTab(isDark, cardColor, textColor),
-          _buildHistoryTab(isDark, cardColor, textColor),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Container(
+              height: 44,
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: TabBar(
+                controller: _tabController,
+                indicator: BoxDecoration(
+                  color: cardColor,
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 4)],
+                ),
+                indicatorSize: TabBarIndicatorSize.tab,
+                dividerColor: Colors.transparent,
+                labelColor: textColor,
+                unselectedLabelColor: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                tabs: const [
+                  Tab(text: 'Dial pad'),
+                  Tab(text: 'Call history'),
+                ],
+              ),
+            ),
+          ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildDialPadTab(isDark, cardColor, textColor),
+                _buildHistoryTab(isDark, cardColor, textColor),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -318,13 +343,13 @@ class _DirectCallScreenState extends State<DirectCallScreen>
         children: [
           // Today stats
           _buildStatsRow(isDark, cardColor, textColor),
-          SizedBox(height: layout.scale(16, 20)),
+          SizedBox(height: layout.scale(18, 24)),
 
           if (!_showPostCallForm) ...[
             _buildPhoneInput(isDark, cardColor, textColor),
-            SizedBox(height: layout.scale(12, 16)),
-            _buildDialPad(isDark, cardColor, textColor),
             SizedBox(height: layout.scale(16, 20)),
+            _buildDialPad(isDark, cardColor, textColor),
+            SizedBox(height: layout.scale(20, 24)),
             _buildCallButton(isDark),
           ] else ...[
             _buildPostCallForm(isDark, cardColor, textColor),
@@ -335,8 +360,8 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   }
 
   Widget _buildStatsRow(bool isDark, Color cardColor, Color textColor) {
-    final layout = ResponsiveLayout(context);
-    final subtextColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final borderColor = isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0);
     final total = _stats['totalCalls'] ?? 0;
     final answered = _stats['answeredCalls'] ?? 0;
     final missed = _stats['missedCalls'] ?? 0;
@@ -344,83 +369,59 @@ class _DirectCallScreenState extends State<DirectCallScreen>
     final followUps = _stats['followUps'] ?? 0;
 
     Widget stat(String label, String value, Color color) => Expanded(
-      child: Container(
-        padding: EdgeInsets.symmetric(vertical: layout.scale(10, 12), horizontal: 6),
-        decoration: BoxDecoration(
-          color: color.withOpacity(0.1),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withOpacity(0.3)),
-        ),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(value, style: TextStyle(fontSize: layout.scale(18, 22), fontWeight: FontWeight.bold, color: color)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(value, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: color)),
           const SizedBox(height: 2),
-          Text(label, textAlign: TextAlign.center, style: TextStyle(fontSize: layout.scale(9, 10), color: subtextColor)),
-        ]),
+          Text(label, textAlign: TextAlign.center, style: TextStyle(fontSize: 10.5, color: subtextColor, fontWeight: FontWeight.w500)),
+        ],
       ),
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text("Today's Stats", style: TextStyle(fontSize: layout.scale(13, 14), fontWeight: FontWeight.bold, color: textColor)),
-        const SizedBox(height: 8),
-        Row(children: [
-          stat('Total\nCalls', '$total', const Color(0xFF6366F1)),
-          const SizedBox(width: 6),
-          stat('Answered', '$answered', const Color(0xFF10B981)),
-          const SizedBox(width: 6),
-          stat('Missed', '$missed', const Color(0xFFEF4444)),
-          const SizedBox(width: 6),
-          stat('New\nLeads', '$newLeads', const Color(0xFF3B82F6)),
-          const SizedBox(width: 6),
-          stat('Follow-\nups', '$followUps', const Color(0xFFF59E0B)),
-        ]),
-      ],
-    );
-  }
-
-  Widget _buildPhoneInput(bool isDark, Color cardColor, Color textColor) {
-    final layout = ResponsiveLayout(context);
-    final subtextColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: layout.scale(14, 18), vertical: layout.scale(10, 14)),
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
       decoration: BoxDecoration(
         color: cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF6366F1).withOpacity(0.4), width: 1.5),
+        border: Border.all(color: borderColor),
       ),
       child: Row(
         children: [
-          Expanded(
-            child: TextField(
-              controller: _phoneController,
-              keyboardType: TextInputType.phone,
-              style: TextStyle(fontSize: layout.scale(22, 26), fontWeight: FontWeight.bold, color: textColor, letterSpacing: 2),
-              decoration: InputDecoration(
-                hintText: 'Enter number',
-                hintStyle: TextStyle(fontSize: 16, color: subtextColor),
-                border: InputBorder.none,
-              ),
-            ),
-          ),
-          if (_phoneController.text.isNotEmpty)
-            IconButton(
-              icon: Icon(Icons.backspace_outlined, color: subtextColor),
-              onPressed: () => setState(() {
-                if (_phoneController.text.isNotEmpty) {
-                  _phoneController.text = _phoneController.text.substring(0, _phoneController.text.length - 1);
-                  _phoneController.selection = TextSelection.collapsed(offset: _phoneController.text.length);
-                }
-              }),
-            ),
+          stat('Calls', '$total', textColor),
+          Container(width: 1, height: 26, color: borderColor),
+          stat('Answered', '$answered', const Color(0xFF059669)),
+          Container(width: 1, height: 26, color: borderColor),
+          stat('Missed', '$missed', const Color(0xFFDC2626)),
+          Container(width: 1, height: 26, color: borderColor),
+          stat('New leads', '$newLeads', const Color(0xFF2563EB)),
+          Container(width: 1, height: 26, color: borderColor),
+          stat('Follow-ups', '$followUps', const Color(0xFFD97706)),
         ],
       ),
     );
   }
 
+  Widget _buildPhoneInput(bool isDark, Color cardColor, Color textColor) {
+    final subtextColor = isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: TextField(
+        controller: _phoneController,
+        keyboardType: TextInputType.phone,
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 28, fontWeight: FontWeight.w700, color: textColor, letterSpacing: 1.5),
+        decoration: InputDecoration(
+          hintText: 'Enter number',
+          hintStyle: TextStyle(fontSize: 22, fontWeight: FontWeight.w500, color: subtextColor, letterSpacing: 0),
+          border: InputBorder.none,
+        ),
+      ),
+    );
+  }
+
   Widget _buildDialPad(bool isDark, Color cardColor, Color textColor) {
-    final layout = ResponsiveLayout(context);
     final keys = [
       ['1', ''], ['2', 'ABC'], ['3', 'DEF'],
       ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],
@@ -428,49 +429,55 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       ['*', ''], ['0', '+'], ['#', ''],
     ];
 
-    return Container(
-      padding: EdgeInsets.all(layout.scale(12, 16)),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.04), blurRadius: 10, offset: const Offset(0, 4))],
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
       child: GridView.count(
         crossAxisCount: 3,
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
-        mainAxisSpacing: 6,
-        crossAxisSpacing: 6,
-        childAspectRatio: 1.5,
-        children: keys.map((k) => _dialButton(k[0], k[1], isDark, textColor)).toList(),
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 14,
+        childAspectRatio: 1.35,
+        children: keys.map((k) => _dialButton(k[0], k[1], isDark, cardColor, textColor)).toList(),
       ),
     );
   }
 
-  Widget _dialButton(String digit, String letters, bool isDark, Color textColor) {
-    final layout = ResponsiveLayout(context);
-    final subtextColor = isDark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+  Widget _dialButton(String digit, String letters, bool isDark, Color cardColor, Color textColor) {
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final borderColor = isDark ? const Color(0xFF222435) : const Color(0xFFE2E8F0);
 
     return Material(
-      color: isDark ? const Color(0xFF1E1F2A) : const Color(0xFFF3F4F6),
-      borderRadius: BorderRadius.circular(12),
+      color: cardColor,
+      borderRadius: BorderRadius.circular(18),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(18),
         onTap: () => setState(() {
           _phoneController.text += digit;
           _phoneController.selection = TextSelection.collapsed(offset: _phoneController.text.length);
         }),
-        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          Text(digit, style: TextStyle(fontSize: layout.scale(20, 24), fontWeight: FontWeight.bold, color: textColor)),
-          if (letters.isNotEmpty)
-            Text(letters, style: TextStyle(fontSize: layout.scale(8, 9), color: subtextColor, letterSpacing: 1)),
-        ]),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: borderColor.withOpacity(0.7)),
+            boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.025), blurRadius: 6, offset: const Offset(0, 2))],
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(digit, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w600, color: textColor)),
+              if (letters.isNotEmpty)
+                Text(letters, style: TextStyle(fontSize: 9.5, color: subtextColor, letterSpacing: 1.2, fontWeight: FontWeight.w600)),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   Widget _buildCallButton(bool isDark) {
     final layout = ResponsiveLayout(context);
+    final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569);
 
     if (_isDialing || _isCallActive) {
       return Column(children: [
@@ -486,16 +493,55 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       ]);
     }
 
-    return GestureDetector(
-      onTap: _dialNumber,
-      child: Container(
-        width: 72, height: 72,
-        decoration: BoxDecoration(
-          color: const Color(0xFF6366F1), shape: BoxShape.circle,
-          boxShadow: [BoxShadow(color: const Color(0xFF6366F1).withOpacity(0.4), blurRadius: 20)],
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        // Left: Clear / Reset button
+        InkWell(
+          onTap: () => setState(() => _phoneController.clear()),
+          borderRadius: BorderRadius.circular(24),
+          child: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF1E1B4B) : const Color(0xFFEEF2FF),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.person_add_alt_1_outlined, color: Color(0xFF6366F1), size: 22),
+          ),
         ),
-        child: const Icon(Icons.call, color: Colors.white, size: 32),
-      ),
+        // Center: Mint/Green Call Button
+        GestureDetector(
+          onTap: _dialNumber,
+          child: Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: const Color(0xFF86CEB2),
+              shape: BoxShape.circle,
+              boxShadow: [BoxShadow(color: const Color(0xFF10B981).withOpacity(0.25), blurRadius: 16, offset: const Offset(0, 6))],
+            ),
+            child: const Icon(Icons.call, color: Colors.white, size: 32),
+          ),
+        ),
+        // Right: Backspace button
+        InkWell(
+          onTap: () => setState(() {
+            if (_phoneController.text.isNotEmpty) {
+              _phoneController.text = _phoneController.text.substring(0, _phoneController.text.length - 1);
+              _phoneController.selection = TextSelection.collapsed(offset: _phoneController.text.length);
+            }
+          }),
+          onLongPress: () => setState(() => _phoneController.clear()),
+          borderRadius: BorderRadius.circular(24),
+          child: Container(
+            width: 48,
+            height: 48,
+            alignment: Alignment.center,
+            child: Icon(Icons.backspace_outlined, color: subtextColor, size: 22),
+          ),
+        ),
+      ],
     );
   }
 
