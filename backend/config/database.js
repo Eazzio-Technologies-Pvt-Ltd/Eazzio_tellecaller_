@@ -186,6 +186,7 @@ async function initializeSchema() {
       duration INTEGER DEFAULT 0,
       feedback ${textType},
       recording_url ${textType},
+      calling_source VARCHAR(30) DEFAULT 'company_lead',
       called_at ${timestampType}
     )`,
 
@@ -265,6 +266,7 @@ async function initializeSchema() {
       duration INTEGER DEFAULT 0,
       feedback ${textType},
       follow_up_date TIMESTAMP DEFAULT NULL,
+      calling_source VARCHAR(30) DEFAULT 'calling_pad',
       called_at ${timestampType}
     )`
   ];
@@ -505,6 +507,38 @@ async function initializeSchema() {
               called_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )`);
           } catch (e) {}
+
+          // Add calling_source column to call_logs (migration)
+          try { await client.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS calling_source VARCHAR(30) DEFAULT 'company_lead'`); } catch(e){}
+          // Add calling_source column to direct_call_logs (migration)
+          try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS calling_source VARCHAR(30) DEFAULT 'calling_pad'`); } catch(e){}
+          // Backfill historical call_logs telecaller_id only where contact has a reliable assigned_to
+          try {
+            await client.query(`
+              UPDATE call_logs cl
+              SET telecaller_id = c.assigned_to
+              FROM contacts c
+              WHERE cl.contact_id = c.id
+                AND cl.telecaller_id IS NULL
+                AND c.assigned_to IS NOT NULL
+            `);
+          } catch(e){}
+          // Backfill historical calling_source where null
+          try {
+            await client.query(`
+              UPDATE call_logs cl
+              SET calling_source = CASE
+                WHEN c.added_by IS NOT NULL AND c.added_by = cl.telecaller_id THEN 'own_lead'
+                ELSE 'company_lead'
+              END
+              FROM contacts c
+              WHERE cl.contact_id = c.id
+                AND (cl.calling_source IS NULL OR cl.calling_source = '')
+            `);
+          } catch(e){}
+          try {
+            await client.query(`UPDATE direct_call_logs SET calling_source = 'calling_pad' WHERE calling_source IS NULL OR calling_source = ''`);
+          } catch(e){}
           
           console.log(`Migrated columns in schema: ${schemaName}`);
         } finally {
@@ -594,6 +628,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         duration INTEGER DEFAULT 0,
         feedback ${textType},
         recording_url ${textType},
+        calling_source VARCHAR(30) DEFAULT 'company_lead',
         called_at ${timestampType}
       )`,
 
@@ -659,6 +694,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         duration INTEGER DEFAULT 0,
         feedback ${textType},
         follow_up_date TIMESTAMP DEFAULT NULL,
+        calling_source VARCHAR(30) DEFAULT 'calling_pad',
         called_at ${timestampType}
       )`
     ];

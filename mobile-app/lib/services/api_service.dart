@@ -216,6 +216,7 @@ class ApiService {
     required String? followUpDate,
     required String? recordingPath,
     String? calledAt,
+    String? callingSource, // 'own_lead' | 'company_lead' | 'calling_pad'
   }) async {
     if (!isAuthenticated) return false;
     try {
@@ -237,6 +238,9 @@ class ApiService {
       }
       if (calledAt != null) {
         request.fields['calledAt'] = calledAt;
+      }
+      if (callingSource != null) {
+        request.fields['callingSource'] = callingSource;
       }
 
       // Attach file if present

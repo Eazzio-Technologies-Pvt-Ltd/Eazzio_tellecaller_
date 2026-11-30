@@ -32,5 +32,6 @@ router.get('/telemetry/today', authMiddleware('telecaller'), callLogController.g
 // Admin reporting and logs list
 router.get('/', authMiddleware(['admin', 'telecaller']), callLogController.getCallLogs);
 router.get('/analytics', authMiddleware('admin'), callLogController.getAnalytics);
+router.get('/report/telecaller', authMiddleware('admin'), callLogController.getTelecallerReport);
 
 module.exports = router;

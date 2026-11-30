@@ -19,6 +19,77 @@ const CallLogs = ({ user, setActiveTab }) => {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [durationFilter, setDurationFilter] = useState('all'); // all, connected, short, medium, long
+  const [sourceFilter, setSourceFilter] = useState('all'); // all, calling_pad, own_lead, company_lead
+  const [statusFilter, setStatusFilter] = useState('all'); // all, answered, unanswered
+
+  // Details Popup & Telecaller Report Modal State
+  const [selectedLog, setSelectedLog] = useState(null);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportData, setReportData] = useState([]);
+  const [reportLoading, setReportLoading] = useState(false);
+
+  const getCallingSourceBadge = (source) => {
+    const src = (source || 'company_lead').toLowerCase();
+    if (src === 'calling_pad') {
+      return {
+        label: 'Calling Pad',
+        bg: 'rgba(59, 130, 246, 0.14)',
+        color: '#3b82f6',
+        border: 'rgba(59, 130, 246, 0.35)',
+      };
+    }
+    if (src === 'own_lead') {
+      return {
+        label: 'Own Lead',
+        bg: 'rgba(16, 185, 129, 0.14)',
+        color: '#10b981',
+        border: 'rgba(16, 185, 129, 0.35)',
+      };
+    }
+    return {
+      label: 'Company Lead',
+      bg: 'rgba(168, 85, 247, 0.14)',
+      color: '#a855f7',
+      border: 'rgba(168, 85, 247, 0.35)',
+    };
+  };
+
+  const fetchTelecallerReport = async () => {
+    setReportLoading(true);
+    setShowReportModal(true);
+    try {
+      const params = new URLSearchParams();
+      if (selectedTelecallerId !== 'all') params.append('telecallerId', selectedTelecallerId);
+      if (sourceFilter !== 'all') params.append('callingSource', sourceFilter);
+      if (statusFilter !== 'all') params.append('callStatus', statusFilter);
+      if (timeFilter === 'today' || timeFilter === 'yesterday') {
+        params.append('timeFilter', timeFilter);
+      } else if (timeFilter === 'custom' && startDate && endDate) {
+        params.append('startDate', startDate.split('T')[0]);
+        params.append('endDate', endDate.split('T')[0]);
+      } else if (timeFilter === 'week') {
+        const s = new Date(); s.setDate(s.getDate() - 7);
+        params.append('startDate', s.toISOString().split('T')[0]);
+        params.append('endDate', new Date().toISOString().split('T')[0]);
+      } else if (timeFilter === 'month') {
+        const s = new Date(); s.setDate(s.getDate() - 30);
+        params.append('startDate', s.toISOString().split('T')[0]);
+        params.append('endDate', new Date().toISOString().split('T')[0]);
+      }
+
+      const res = await fetch(`${API_BASE_URL}/api/call-logs/report/telecaller?${params.toString()}`, {
+        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setReportData(data.report || []);
+      }
+    } catch (err) {
+      console.error('Error fetching telecaller report:', err);
+    } finally {
+      setReportLoading(false);
+    }
+  };
 
   const isCompanyAdmin = user && user.companyRegNum;
   const isDemo = user && user.companyRegNum && user.companyRegNum.startsWith('EAZ-DEMO-') && user.planType === 'demo';
@@ -93,32 +164,32 @@ const CallLogs = ({ user, setActiveTab }) => {
       doc.text(`Duration: ${durLabel}`, 14, 39);
 
       const tableColumn = [
+        "Calling Source",
         "Called At",
-        "Campaign",
+        "Telecaller",
         "Lead Name",
         "Phone",
         "Status",
         "Duration",
-        "Telecaller",
-        "Response 1",
-        "Response 2",
-        "Response 3"
+        "Feedback",
+        "Outcome / Resp"
       ];
       
       const tableRows = [];
 
       filteredLogs.forEach(log => {
+        const srcBadge = getCallingSourceBadge(log.calling_source);
+        const isConn = ['connected', 'received', 'answered'].includes(log.call_status);
         const logData = [
+          srcBadge.label,
           parseDbDate(log.called_at).toLocaleString(),
-          log.campaign_name || '-',
+          log.telecaller_name || 'Unknown',
           log.contact_name || '-',
           log.contact_phone || '-',
           log.call_status || '-',
-          log.call_status === 'connected' || log.call_status === 'received' ? `${log.duration}s` : '-',
-          log.telecaller_name || '-',
-          log.response_1 || '-',
-          log.response_2 || '-',
-          log.response_3 || '-'
+          isConn ? `${log.duration || 0}s` : '-',
+          log.feedback || '-',
+          log.call_outcome || log.response_3 || log.response_2 || log.response_1 || '-'
         ];
         tableRows.push(logData);
       });
@@ -262,7 +333,7 @@ const CallLogs = ({ user, setActiveTab }) => {
       const logDate = parseDbDate(log.called_at);
       if (isToday(logDate)) {
         total++;
-        if (log.call_status === 'connected' || log.call_status === 'received') {
+        if (['connected', 'received', 'answered'].includes(log.call_status)) {
           connected++;
           talkTime += (log.duration || 0);
         }
@@ -270,7 +341,7 @@ const CallLogs = ({ user, setActiveTab }) => {
           received++;
           receivedDuration += (log.duration || 0);
         }
-        if (log.call_status === 'missed') {
+        if (['missed', 'not_answered'].includes(log.call_status)) {
           missed++;
         }
       }
@@ -292,6 +363,18 @@ const CallLogs = ({ user, setActiveTab }) => {
   const filteredLogs = logs.filter(log => {
     if (selectedTelecallerId !== 'all') {
       if (String(log.telecaller_id) !== String(selectedTelecallerId)) return false;
+    }
+
+    // Calling source filter
+    if (sourceFilter !== 'all') {
+      if ((log.calling_source || 'company_lead') !== sourceFilter) return false;
+    }
+
+    // Call status filter
+    if (statusFilter !== 'all') {
+      const isAns = ['connected', 'received', 'answered'].includes(log.call_status);
+      if (statusFilter === 'answered' && !isAns) return false;
+      if (statusFilter === 'unanswered' && isAns) return false;
     }
 
     // Timing filter
@@ -325,14 +408,15 @@ const CallLogs = ({ user, setActiveTab }) => {
     }
 
     // Duration filter
+    const isConnected = ['connected', 'received', 'answered'].includes(log.call_status);
     if (durationFilter === 'connected') {
-      if (log.call_status !== 'connected' && log.call_status !== 'received') return false;
+      if (!isConnected) return false;
     } else if (durationFilter === 'short') {
-      if ((log.call_status !== 'connected' && log.call_status !== 'received') || log.duration >= 60) return false;
+      if (!isConnected || log.duration >= 60) return false;
     } else if (durationFilter === 'medium') {
-      if ((log.call_status !== 'connected' && log.call_status !== 'received') || log.duration < 60 || log.duration > 300) return false;
+      if (!isConnected || log.duration < 60 || log.duration > 300) return false;
     } else if (durationFilter === 'long') {
-      if ((log.call_status !== 'connected' && log.call_status !== 'received') || log.duration <= 300) return false;
+      if (!isConnected || log.duration <= 300) return false;
     }
 
     return true;
@@ -612,6 +696,35 @@ const CallLogs = ({ user, setActiveTab }) => {
             </div>
           </div>
 
+          {/* Calling Source Filter */}
+          <div style={styles.filterGroup}>
+            <label style={styles.filterLabel}>Calling Source</label>
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              style={{ ...styles.filterSelect, paddingLeft: '12px' }}
+            >
+              <option value="all">All Sources</option>
+              <option value="calling_pad">Calling Pad</option>
+              <option value="own_lead">Own Lead</option>
+              <option value="company_lead">Company Lead</option>
+            </select>
+          </div>
+
+          {/* Call Status Filter */}
+          <div style={styles.filterGroup}>
+            <label style={styles.filterLabel}>Call Status</label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{ ...styles.filterSelect, paddingLeft: '12px' }}
+            >
+              <option value="all">All Statuses</option>
+              <option value="answered">Answered / Connected</option>
+              <option value="unanswered">Unanswered / Missed</option>
+            </select>
+          </div>
+
           {/* Talk Time Duration Filter */}
           <div style={styles.filterGroup}>
             <label style={styles.filterLabel}>Duration</label>
@@ -631,8 +744,26 @@ const CallLogs = ({ user, setActiveTab }) => {
             </div>
           </div>
 
-          {/* Export PDF Report Button */}
-          <div style={{ ...styles.filterGroup, minWidth: '150px', justifyContent: 'flex-end', display: 'flex', alignItems: 'flex-end' }}>
+          {/* Telecaller Report & Export PDF Report Buttons */}
+          <div style={{ ...styles.filterGroup, minWidth: '280px', display: 'flex', flexDirection: 'row', gap: '8px', alignItems: 'flex-end' }}>
+            <button
+              onClick={fetchTelecallerReport}
+              className="btn btn-secondary"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '10px 14px',
+                height: '42px',
+                flex: 1,
+                fontWeight: 'bold',
+                cursor: 'pointer',
+                borderRadius: '6px',
+              }}
+            >
+              <Activity size={16} /> Telecaller Report
+            </button>
             <button
               onClick={generatePDFReport}
               className="btn btn-primary"
@@ -640,10 +771,10 @@ const CallLogs = ({ user, setActiveTab }) => {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '8px',
-                padding: '10px 16px',
+                gap: '6px',
+                padding: '10px 14px',
                 height: '42px',
-                width: '100%',
+                flex: 1,
                 fontWeight: 'bold',
                 cursor: 'pointer',
                 borderRadius: '6px',
@@ -652,7 +783,7 @@ const CallLogs = ({ user, setActiveTab }) => {
                 color: '#ffffff'
               }}
             >
-              <FileDown size={16} /> Generate Report
+              <FileDown size={16} /> Export PDF
             </button>
           </div>
         </div>
@@ -714,13 +845,13 @@ const CallLogs = ({ user, setActiveTab }) => {
             <table>
               <thead>
                 <tr>
-                  <th>Called At</th>
+                  <th>Source &amp; Called At</th>
                   <th>Campaign</th>
                   <th>Lead Name</th>
                   <th>Phone Number</th>
                   <th>Status</th>
                   <th>Talk Time</th>
-                  <th>Assigned Telecaller</th>
+                  <th>Telecaller</th>
                   <th>Feedback Comments</th>
                   <th>Response 1</th>
                   <th>Response 2</th>
@@ -736,21 +867,47 @@ const CallLogs = ({ user, setActiveTab }) => {
                     </td>
                   </tr>
                 ) : (
-                  filteredLogs.map((log) => (
-                    <tr key={log.id}>
+                  filteredLogs.map((log) => {
+                    const srcBadge = getCallingSourceBadge(log.calling_source);
+                    const isConn = ['connected', 'received', 'answered'].includes(log.call_status);
+                    return (
+                    <tr
+                      key={`${log.log_type || 'regular'}-${log.id}`}
+                      onClick={() => setSelectedLog(log)}
+                      style={{ cursor: 'pointer' }}
+                      title="Click to view call details"
+                    >
                       <td style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                        <div style={{ marginBottom: '4px' }}>
+                          <span style={{
+                            display: 'inline-block',
+                            padding: '2px 8px',
+                            borderRadius: '999px',
+                            fontSize: '0.7rem',
+                            fontWeight: '700',
+                            background: srcBadge.bg,
+                            color: srcBadge.color,
+                            border: `1px solid ${srcBadge.border}`,
+                          }}>
+                            {srcBadge.label}
+                          </span>
+                        </div>
                         {parseDbDate(log.called_at).toLocaleString()}
                       </td>
-                      <td style={{ fontWeight: '500' }}>{log.campaign_name}</td>
-                      <td style={{ fontWeight: '600' }}>{log.contact_name}</td>
+                      <td style={{ fontWeight: '500' }}>{log.campaign_name || (log.calling_source === 'calling_pad' ? 'Direct Call' : '-')}</td>
+                      <td style={{ fontWeight: '600' }}>{log.contact_name || log.contact_phone || '-'}</td>
                       <td style={{ letterSpacing: '0.5px' }}>{log.contact_phone}</td>
                       <td>
                         {(() => {
                           const status = log.call_status;
                           const statusConfig = {
                             connected:     { label: 'CONNECTED',     icon: '📞', className: 'badge-connected' },
+                            answered:      { label: 'ANSWERED',      icon: '📞', className: 'badge-connected' },
                             received:      { label: 'RECEIVED',      icon: '📲', className: 'badge-received' },
                             missed:        { label: 'MISSED',        icon: '📵', className: 'badge-missed' },
+                            not_answered:  { label: 'NOT ANSWERED',  icon: '📵', className: 'badge-missed' },
+                            busy:          { label: 'BUSY',          icon: '🔕', className: 'badge-non-connected' },
+                            switched_off:  { label: 'SWITCHED OFF',  icon: '📴', className: 'badge-non-connected' },
                             'non-connected': { label: 'NON-CONNECTED', icon: '🔕', className: 'badge-non-connected' },
                           };
                           const cfg = statusConfig[status] || { label: (status || '—').toUpperCase(), icon: '•', className: '' };
@@ -765,17 +922,17 @@ const CallLogs = ({ user, setActiveTab }) => {
                           );
                         })()}
                       </td>
-                      <td style={{ fontWeight: '600', color: (log.call_status === 'connected' || log.call_status === 'received') ? 'var(--color-success)' : 'var(--text-muted)' }}>
-                        {(log.call_status === 'connected' || log.call_status === 'received') ? formatDuration(log.duration) : '-'}
+                      <td style={{ fontWeight: '600', color: isConn ? 'var(--color-success)' : 'var(--text-muted)' }}>
+                        {isConn ? formatDuration(log.duration) : '-'}
                       </td>
-                      <td>{log.telecaller_name}</td>
+                      <td style={{ fontWeight: '600' }}>{log.telecaller_name || 'Unknown'}</td>
                       <td style={{ color: 'var(--text-secondary)', maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={log.feedback}>
                         {log.feedback || <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', fontStyle: 'italic' }}>None</span>}
                       </td>
                       <td style={{ color: 'var(--text-secondary)' }}>{log.response_1 || '-'}</td>
                       <td style={{ color: 'var(--text-secondary)' }}>{log.response_2 || '-'}</td>
                       <td style={{ color: 'var(--text-secondary)' }}>{log.response_3 || '-'}</td>
-                      <td>
+                      <td onClick={(e) => e.stopPropagation()}>
                         {log.recording_url ? (
                           <button
                             className={`btn ${activeRecordingUrl === log.recording_url ? 'btn-primary' : 'btn-secondary'}`}
@@ -790,13 +947,136 @@ const CallLogs = ({ user, setActiveTab }) => {
                         )}
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {/* Call Details Popup Modal */}
+      {selectedLog && (() => {
+        const srcBadge = getCallingSourceBadge(selectedLog.calling_source);
+        const isConn = ['connected', 'received', 'answered'].includes(selectedLog.call_status);
+        return (
+          <div style={styles.modalOverlay} onClick={() => setSelectedLog(null)}>
+            <div className="glass-card" style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                <span style={{
+                  display: 'inline-block',
+                  padding: '4px 12px',
+                  borderRadius: '999px',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  background: srcBadge.bg,
+                  color: srcBadge.color,
+                  border: `1px solid ${srcBadge.border}`,
+                }}>
+                  {srcBadge.label}
+                </span>
+                <button className="btn btn-secondary" style={{ padding: '4px 10px' }} onClick={() => setSelectedLog(null)}>
+                  ✕
+                </button>
+              </div>
+              <h3 style={{ margin: '0 0 1rem 0' }}>Call Record Details</h3>
+              <div style={styles.detailGrid}>
+                <div><strong>Telecaller:</strong> {selectedLog.telecaller_name || 'Unknown'}</div>
+                <div><strong>Customer Name:</strong> {selectedLog.contact_name || '-'}</div>
+                <div><strong>Phone Number:</strong> {selectedLog.contact_phone || '-'}</div>
+                <div><strong>Call Status:</strong> {(selectedLog.call_status || '-').toUpperCase()}</div>
+                <div><strong>Call Date &amp; Time:</strong> {parseDbDate(selectedLog.called_at).toLocaleString()}</div>
+                <div><strong>Duration:</strong> {isConn ? formatDuration(selectedLog.duration) : '-'}</div>
+                <div><strong>Campaign:</strong> {selectedLog.campaign_name || (selectedLog.calling_source === 'calling_pad' ? 'Direct Call' : '-')}</div>
+                <div><strong>Follow-up Date:</strong> {selectedLog.follow_up_date ? parseDbDate(selectedLog.follow_up_date).toLocaleString() : '-'}</div>
+              </div>
+              <div style={{ marginTop: '1rem' }}>
+                <strong>Feedback / Remarks:</strong>
+                <div style={{ marginTop: '4px', padding: '10px', borderRadius: '8px', background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border-color)' }}>
+                  {selectedLog.feedback || 'No feedback recorded.'}
+                </div>
+              </div>
+              {(selectedLog.call_outcome || selectedLog.response_1 || selectedLog.response_2 || selectedLog.response_3) && (
+                <div style={{ marginTop: '0.75rem' }}>
+                  <strong>Outcome / Responses:</strong>
+                  <div style={{ fontSize: '0.88rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                    {selectedLog.call_outcome && <div>Outcome: {selectedLog.call_outcome}</div>}
+                    {selectedLog.response_1 && <div>Response 1: {selectedLog.response_1}</div>}
+                    {selectedLog.response_2 && <div>Response 2: {selectedLog.response_2}</div>}
+                    {selectedLog.response_3 && <div>Response 3: {selectedLog.response_3}</div>}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Telecaller-Wise Performance Report Modal */}
+      {showReportModal && (
+        <div style={styles.modalOverlay} onClick={() => setShowReportModal(false)}>
+          <div className="glass-card" style={{ ...styles.modalCard, maxWidth: '950px', width: '95%' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+              <div>
+                <h2 style={{ margin: 0 }}>Telecaller-Wise Performance Report</h2>
+                <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+                  Breakdown by Calling Pad, Own Lead, Company Lead, Answered/Unanswered, Duration &amp; Leads Created
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button className="btn btn-primary" onClick={generatePDFReport} style={{ padding: '6px 12px', fontSize: '0.85rem' }}>
+                  <FileDown size={14} /> Export PDF
+                </button>
+                <button className="btn btn-secondary" onClick={() => setShowReportModal(false)} style={{ padding: '6px 12px' }}>
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {reportLoading ? (
+              <div style={{ textAlign: 'center', padding: '2rem' }}>Generating telecaller report...</div>
+            ) : reportData.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>No call records found for the selected filters.</div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Telecaller</th>
+                      <th>Total Calls</th>
+                      <th>Calling Pad</th>
+                      <th>Own Lead</th>
+                      <th>Company Lead</th>
+                      <th>Answered</th>
+                      <th>Unanswered</th>
+                      <th>Total Duration</th>
+                      <th>Follow-ups</th>
+                      <th>New Leads (Pad)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reportData.map((row, idx) => (
+                      <tr key={row.telecaller_id || idx}>
+                        <td style={{ fontWeight: '700' }}>{row.telecaller_name || 'Unknown'}</td>
+                        <td style={{ fontWeight: '700' }}>{row.total_calls}</td>
+                        <td style={{ color: '#3b82f6', fontWeight: '600' }}>{row.calling_pad_calls}</td>
+                        <td style={{ color: '#10b981', fontWeight: '600' }}>{row.own_lead_calls}</td>
+                        <td style={{ color: '#a855f7', fontWeight: '600' }}>{row.company_lead_calls}</td>
+                        <td style={{ color: '#10b981' }}>{row.answered_calls}</td>
+                        <td style={{ color: '#ef4444' }}>{row.unanswered_calls}</td>
+                        <td>{formatDuration(row.total_duration)}</td>
+                        <td>{row.follow_up_count}</td>
+                        <td style={{ fontWeight: '600' }}>{row.new_leads_via_calling_pad}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1070,6 +1350,38 @@ const styles = {
     background: 'rgba(245, 158, 11, 0.1)',
     color: '#f59e0b',
     border: '1px solid rgba(245, 158, 11, 0.25)',
+  },
+  modalOverlay: {
+    position: 'fixed',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backdropFilter: 'blur(4px)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1000,
+    padding: '1rem',
+  },
+  modalCard: {
+    maxWidth: '560px',
+    width: '100%',
+    maxHeight: '90vh',
+    overflowY: 'auto',
+    borderRadius: '14px',
+    padding: '1.5rem',
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-color)',
+    boxShadow: 'var(--shadow-lg, 0 10px 25px rgba(0,0,0,0.4))',
+  },
+  detailGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+    gap: '0.75rem',
+    fontSize: '0.9rem',
+    color: 'var(--text-primary)',
   },
 };
 

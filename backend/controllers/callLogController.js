@@ -27,7 +27,7 @@ function getTrackingDate(dateInput) {
 
 // Create call log & upload call recording
 exports.createCallLog = async (req, res) => {
-  const { contactId, callStatus, duration, feedback, followUpDate, calledAt } = req.body;
+  const { contactId, callStatus, duration, feedback, followUpDate, calledAt, callingSource } = req.body;
   const userId = req.user.id;
 
   // Run call recording cleanup asynchronously to automatically delete recordings older than 1 week
@@ -101,11 +101,14 @@ exports.createCallLog = async (req, res) => {
     }
 
     const insertTime = calledAt ? new Date(calledAt) : new Date();
+    // Determine calling_source: 'own_lead', 'company_lead', or 'calling_pad'
+    const src = (callingSource && ['own_lead','company_lead','calling_pad'].includes(callingSource))
+      ? callingSource : 'company_lead';
 
     const insertRes = await db.query(
-      `INSERT INTO call_logs (contact_id, telecaller_id, call_status, duration, feedback, recording_url, called_at) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-      [contactId, userId, callStatus, parseInt(duration || 0), feedback || '', recordingUrl, insertTime]
+      `INSERT INTO call_logs (contact_id, telecaller_id, call_status, duration, feedback, recording_url, called_at, calling_source) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+      [contactId, userId, callStatus, parseInt(duration || 0), feedback || '', recordingUrl, insertTime, src]
     );
 
     // If there is a recording URL, also insert into call_recordings table
@@ -451,74 +454,304 @@ exports.syncTelemetry = async (req, res) => {
 // Fetch call logs for Admin/Telecaller (filters: user, search, dates)
 exports.getCallLogs = async (req, res) => {
   try {
-    const { telecallerId, date, contactId } = req.query;
+    const { telecallerId, date, contactId, callingSource, startDate, endDate } = req.query;
     let parsedId = telecallerId ? parseInt(telecallerId, 10) : null;
-    const parsedContactId = contactId ? parseInt(contactId, 10) : null;
+    if (Number.isNaN(parsedId)) parsedId = null;
+    let parsedContactId = contactId ? parseInt(contactId, 10) : null;
+    if (Number.isNaN(parsedContactId)) parsedContactId = null;
 
     // Enforce scoping if requester is a telecaller
     if (req.user && req.user.role === 'telecaller') {
       parsedId = req.user.id;
     }
 
-    let queryText = `
-      SELECT 
-        cl.*,
-        c.name as contact_name,
-        c.phone_number as contact_phone,
+    const params = [];
+    const addParam = (val) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    // Build date condition helper with parameterized queries
+    const buildDateCond = (alias) => {
+      if (date) {
+        const p = addParam(date);
+        const isMonth = date.length === 7;
+        return isMonth
+          ? `TO_CHAR(${alias}.called_at + INTERVAL '5 hours 30 minutes', 'YYYY-MM') = ${p}`
+          : `(${alias}.called_at + INTERVAL '5 hours 30 minutes')::date = ${p}::date`;
+      }
+      if (startDate && endDate) {
+        const pStart = addParam(startDate);
+        const pEnd = addParam(endDate);
+        return `(${alias}.called_at + INTERVAL '5 hours 30 minutes')::date BETWEEN ${pStart}::date AND ${pEnd}::date`;
+      }
+      return null;
+    };
+
+    // ── Branch 1: regular call_logs ───────────────────────────────────────────
+    const clConds = [`(u.status IS NULL OR u.status != 'break')`];
+    if (parsedId) {
+      const pId = addParam(parsedId);
+      clConds.push(`COALESCE(cl.telecaller_id, c.assigned_to) = ${pId}`);
+    }
+    if (parsedContactId) {
+      clConds.push(`cl.contact_id = ${addParam(parsedContactId)}`);
+    }
+    const clDate = buildDateCond('cl');
+    if (clDate) clConds.push(clDate);
+    if (callingSource && callingSource !== 'all') {
+      clConds.push(`COALESCE(cl.calling_source, CASE WHEN c.added_by IS NOT NULL AND c.added_by = COALESCE(cl.telecaller_id, c.assigned_to) THEN 'own_lead' ELSE 'company_lead' END) = ${addParam(callingSource)}`);
+    }
+
+    const clQuery = `
+      SELECT
+        cl.id,
+        cl.contact_id,
+        COALESCE(cl.telecaller_id, c.assigned_to) AS telecaller_id,
+        cl.call_status,
+        cl.duration,
+        cl.feedback,
+        cl.recording_url,
+        cl.called_at,
+        COALESCE(
+          cl.calling_source,
+          CASE
+            WHEN c.added_by IS NOT NULL AND c.added_by = COALESCE(cl.telecaller_id, c.assigned_to) THEN 'own_lead'
+            ELSE 'company_lead'
+          END
+        ) AS calling_source,
+        c.name AS contact_name,
+        c.phone_number AS contact_phone,
         c.try_count,
         c.response_1,
         c.response_2,
         c.response_3,
-        u.name as telecaller_name,
-        u.status as telecaller_status,
-        camp.name as campaign_name
+        COALESCE(u.name, u_assigned.name) AS telecaller_name,
+        u.status AS telecaller_status,
+        camp.name AS campaign_name,
+        NULL::text AS call_outcome,
+        c.follow_up_date::text AS follow_up_date,
+        'regular' AS log_type
       FROM call_logs cl
       LEFT JOIN contacts c ON cl.contact_id = c.id
       LEFT JOIN users u ON cl.telecaller_id = u.id
+      LEFT JOIN users u_assigned ON c.assigned_to = u_assigned.id
       LEFT JOIN campaigns camp ON c.campaign_id = camp.id
+      WHERE ${clConds.join(' AND ')}
     `;
-    const params = [];
-    const conditions = [];
 
-    // Do not show call logs of telecallers currently on break
-    conditions.push(`(u.status IS NULL OR u.status != 'break')`);
+    // ── Branch 2: direct_call_logs ────────────────────────────────────────────
+    const includeDirect = !callingSource || callingSource === 'all' || callingSource === 'calling_pad';
+    let dcQuery = '';
+    if (includeDirect) {
+      const dcConds = ['1=1'];
+      if (parsedId) dcConds.push(`dc.telecaller_id = ${addParam(parsedId)}`);
+      if (parsedContactId) dcConds.push(`dc.contact_id = ${addParam(parsedContactId)}`);
+      const dcDate = buildDateCond('dc');
+      if (dcDate) dcConds.push(dcDate);
 
-    if (parsedId) {
-      params.push(parsedId);
-      conditions.push(`cl.telecaller_id = $${params.length}`);
+      dcQuery = `
+        UNION ALL
+        SELECT
+          dc.id,
+          dc.contact_id,
+          dc.telecaller_id,
+          dc.call_status,
+          dc.duration,
+          dc.feedback,
+          NULL::text AS recording_url,
+          dc.called_at,
+          COALESCE(dc.calling_source, 'calling_pad') AS calling_source,
+          COALESCE(c2.name, dc.phone_number) AS contact_name,
+          dc.phone_number AS contact_phone,
+          NULL::integer AS try_count,
+          NULL::text AS response_1,
+          NULL::text AS response_2,
+          dc.call_outcome AS response_3,
+          u2.name AS telecaller_name,
+          NULL::text AS telecaller_status,
+          NULL::text AS campaign_name,
+          dc.call_outcome,
+          dc.follow_up_date::text AS follow_up_date,
+          'direct' AS log_type
+        FROM direct_call_logs dc
+        LEFT JOIN contacts c2 ON dc.contact_id = c2.id
+        LEFT JOIN users u2 ON dc.telecaller_id = u2.id
+        WHERE ${dcConds.join(' AND ')}
+      `;
     }
 
-    if (parsedContactId) {
-      params.push(parsedContactId);
-      conditions.push(`cl.contact_id = $${params.length}`);
-    }
-
-    if (date) {
-      params.push(date);
-      const isPg = db.dbType === 'postgres';
-      const isMonth = date.length === 7;
-      let dateCast;
-      if (isMonth) {
-        dateCast = isPg ? `TO_CHAR(cl.called_at + INTERVAL '5 hours 30 minutes', 'YYYY-MM') = $${params.length}` : `strftime('%Y-%m', cl.called_at, '+5 hours', '+30 minutes') = $${params.length}`;
-      } else {
-        dateCast = isPg ? `(cl.called_at + INTERVAL '5 hours 30 minutes')::date = $${params.length}` : `date(cl.called_at, '+5 hours', '+30 minutes') = $${params.length}`;
-      }
-      conditions.push(dateCast);
-    }
-
-    if (conditions.length > 0) {
-      queryText += ` WHERE ` + conditions.join(' AND ');
-    }
-
-    queryText += ` ORDER BY cl.called_at DESC LIMIT 500`;
-
-    const result = await db.query(queryText, params);
+    const finalQuery = `SELECT * FROM (${clQuery} ${dcQuery}) unified ORDER BY called_at DESC LIMIT 500`;
+    const result = await db.query(finalQuery, params);
     res.json(result.rows);
   } catch (error) {
     console.error('Get call logs error:', error);
     res.status(500).json({ error: 'Server error fetching call logs.' });
   }
 };
+
+// Get Telecaller-wise Report
+exports.getTelecallerReport = async (req, res) => {
+  try {
+    const { telecallerId, callingSource, callStatus, startDate, endDate, timeFilter } = req.query;
+    const params = [];
+    const addParam = (val) => {
+      params.push(val);
+      return `$${params.length}`;
+    };
+
+    let dateCondSql = '';
+    let leadsDateCondSql = '';
+    if (timeFilter === 'today') {
+      const d = getTrackingDate(new Date());
+      const p = addParam(d);
+      dateCondSql = `AND (called_at + INTERVAL '5 hours 30 minutes')::date = ${p}::date`;
+      leadsDateCondSql = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date = ${p}::date`;
+    } else if (timeFilter === 'yesterday') {
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const d = getTrackingDate(yesterday);
+      const p = addParam(d);
+      dateCondSql = `AND (called_at + INTERVAL '5 hours 30 minutes')::date = ${p}::date`;
+      leadsDateCondSql = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date = ${p}::date`;
+    } else if (startDate && endDate) {
+      const pS = addParam(startDate);
+      const pE = addParam(endDate);
+      dateCondSql = `AND (called_at + INTERVAL '5 hours 30 minutes')::date BETWEEN ${pS}::date AND ${pE}::date`;
+      leadsDateCondSql = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date BETWEEN ${pS}::date AND ${pE}::date`;
+    }
+
+    let tcFilter = '';
+    let leadsTcFilter = '';
+    const parsedTcId = telecallerId && telecallerId !== 'all' ? parseInt(telecallerId, 10) : null;
+    if (parsedTcId && !Number.isNaN(parsedTcId)) {
+      const pTc = addParam(parsedTcId);
+      tcFilter = `AND telecaller_id = ${pTc}`;
+      leadsTcFilter = `AND c.added_by = ${pTc}`;
+    }
+
+    let clSrcFilter = '';
+    let includeDirect = true;
+    if (callingSource && callingSource !== 'all') {
+      const pSrc = addParam(callingSource);
+      clSrcFilter = `AND calling_source = ${pSrc}`;
+      if (callingSource !== 'calling_pad') {
+        includeDirect = false;
+      }
+    }
+
+    let statusFilter = '';
+    if (callStatus && callStatus !== 'all') {
+      if (callStatus === 'answered') {
+        statusFilter = `AND call_status IN ('connected','answered','received')`;
+      } else if (callStatus === 'unanswered') {
+        statusFilter = `AND call_status NOT IN ('connected','answered','received')`;
+      } else {
+        const pSt = addParam(callStatus);
+        statusFilter = `AND call_status = ${pSt}`;
+      }
+    }
+
+    const reportQuery = `
+      SELECT
+        u.id AS telecaller_id,
+        COALESCE(u.name, 'Unknown') AS telecaller_name,
+        COUNT(*) AS total_calls,
+        COUNT(*) FILTER (WHERE calling_source = 'calling_pad') AS calling_pad_calls,
+        COUNT(*) FILTER (WHERE calling_source = 'own_lead') AS own_lead_calls,
+        COUNT(*) FILTER (WHERE calling_source = 'company_lead') AS company_lead_calls,
+        COUNT(*) FILTER (WHERE call_status IN ('connected','answered','received')) AS answered_calls,
+        COUNT(*) FILTER (WHERE call_status NOT IN ('connected','answered','received')) AS unanswered_calls,
+        COALESCE(SUM(duration), 0) AS total_duration,
+        COUNT(*) FILTER (WHERE follow_up_date IS NOT NULL) AS follow_up_count
+      FROM (
+        SELECT
+          COALESCE(cl.telecaller_id, c.assigned_to) AS telecaller_id,
+          cl.call_status,
+          cl.duration,
+          cl.called_at,
+          COALESCE(
+            cl.calling_source,
+            CASE WHEN c.added_by IS NOT NULL AND c.added_by = COALESCE(cl.telecaller_id, c.assigned_to) THEN 'own_lead' ELSE 'company_lead' END
+          ) AS calling_source,
+          c.follow_up_date
+        FROM call_logs cl
+        LEFT JOIN contacts c ON cl.contact_id = c.id
+        ${includeDirect ? `
+        UNION ALL
+        SELECT
+          dc.telecaller_id,
+          dc.call_status,
+          dc.duration,
+          dc.called_at,
+          COALESCE(dc.calling_source, 'calling_pad') AS calling_source,
+          dc.follow_up_date
+        FROM direct_call_logs dc
+        ` : ''}
+      ) combined
+      LEFT JOIN users u ON u.id = combined.telecaller_id
+      WHERE 1=1 ${dateCondSql} ${tcFilter} ${clSrcFilter} ${statusFilter}
+      GROUP BY u.id, u.name
+      ORDER BY total_calls DESC
+    `;
+
+    const result = await db.query(reportQuery, params);
+
+    // Also compute new leads created via direct calling per telecaller
+    const leadsParams = [];
+    const addLeadsParam = (val) => {
+      leadsParams.push(val);
+      return `$${leadsParams.length}`;
+    };
+    let lDateCond = '';
+    if (timeFilter === 'today') {
+      lDateCond = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date = ${addLeadsParam(getTrackingDate(new Date()))}::date`;
+    } else if (timeFilter === 'yesterday') {
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      lDateCond = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date = ${addLeadsParam(getTrackingDate(yesterday))}::date`;
+    } else if (startDate && endDate) {
+      lDateCond = `AND (c.created_at + INTERVAL '5 hours 30 minutes')::date BETWEEN ${addLeadsParam(startDate)}::date AND ${addLeadsParam(endDate)}::date`;
+    }
+    let lTcCond = '';
+    if (parsedTcId && !Number.isNaN(parsedTcId)) {
+      lTcCond = `AND c.added_by = ${addLeadsParam(parsedTcId)}`;
+    }
+    const leadsQuery = `
+      SELECT c.added_by AS telecaller_id, COUNT(*) AS new_leads
+      FROM contacts c
+      WHERE EXISTS (SELECT 1 FROM direct_call_logs dl WHERE dl.contact_id = c.id AND dl.telecaller_id = c.added_by)
+      ${lTcCond}
+      ${lDateCond}
+      GROUP BY c.added_by
+    `;
+    let leadsMap = {};
+    try {
+      const leadsResult = await db.query(leadsQuery, leadsParams);
+      leadsResult.rows.forEach(r => { leadsMap[r.telecaller_id] = parseInt(r.new_leads || 0, 10); });
+    } catch (e) {
+      console.error('leadsQuery error:', e.message);
+    }
+
+    const rows = result.rows.map(r => ({
+      ...r,
+      total_calls: parseInt(r.total_calls || 0, 10),
+      calling_pad_calls: parseInt(r.calling_pad_calls || 0, 10),
+      own_lead_calls: parseInt(r.own_lead_calls || 0, 10),
+      company_lead_calls: parseInt(r.company_lead_calls || 0, 10),
+      answered_calls: parseInt(r.answered_calls || 0, 10),
+      unanswered_calls: parseInt(r.unanswered_calls || 0, 10),
+      total_duration: parseInt(r.total_duration || 0, 10),
+      follow_up_count: parseInt(r.follow_up_count || 0, 10),
+      new_leads_via_calling_pad: leadsMap[r.telecaller_id] || 0,
+    }));
+
+    res.json({ report: rows });
+  } catch (error) {
+    console.error('getTelecallerReport error:', error);
+    res.status(500).json({ error: 'Server error generating report.' });
+  }
+};
+
+
 
 // Get Dashboard Analytics
 exports.getAnalytics = async (req, res) => {

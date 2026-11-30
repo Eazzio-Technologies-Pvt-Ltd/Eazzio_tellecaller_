@@ -754,7 +754,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       final int lastSynced = prefs.getInt('last_synced_call_timestamp') ??
           DateTime.now().subtract(const Duration(days: 1)).millisecondsSinceEpoch;
 
-      // Build batch in-memory — no SQLite
+      // Build batch in-memory â€” no SQLite
       final List<Map<String, dynamic>> activitiesToSync = [];
       int highestTimestamp = lastSynced;
 
@@ -1340,7 +1340,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     }
     if (mounted) Navigator.pop(context);
 
-    // ─── STEP 1: Create or Select Campaign ───
+    // â”€â”€â”€ STEP 1: Create or Select Campaign â”€â”€â”€
     int? selectedCampaignId;
     final campNameController = TextEditingController();
     final campDescController = TextEditingController();
@@ -1497,7 +1497,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
     if (selectedCampaignId == null || !mounted) return;
 
-    // ─── STEP 2: Add Lead ───
+    // â”€â”€â”€ STEP 2: Add Lead â”€â”€â”€
     final nameController = TextEditingController();
     final phoneController = TextEditingController();
     final formKey = GlobalKey<FormState>();
@@ -1578,7 +1578,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                     Navigator.pop(ctx);
                     _loadLeadManagerData();
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('✅ Lead added to your campaign!'), backgroundColor: Color(0xFF10B981)),
+                      const SnackBar(content: Text('âœ… Lead added to your campaign!'), backgroundColor: Color(0xFF10B981)),
                     );
                   }
                 } else {
@@ -2112,9 +2112,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       default:
         return _buildWorkspaceTab(layout, isDark);
     }
-  }
-
-  Widget _buildLeadManagerTab(ResponsiveLayout layout, bool isDark) {
+  }  Widget _buildLeadManagerTab(ResponsiveLayout layout, bool isDark) {
     final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
 
     if (_loadingContacts && _allottedContacts.isEmpty) {
@@ -2922,7 +2920,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Dial any number directly — no lead required',
+                    'Dial any number directly â€” no lead required',
                     style: TextStyle(
                       fontSize: layout.scale(11.0, 12.0),
                       color: subtextColor,
@@ -2954,9 +2952,64 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
         children: [
           if (_permissionDenied) _buildPermissionWarningBanner(),
           if (_permissionDenied) SizedBox(height: layout.spacing),
-          if (!_isDefaultDialer) _buildDialerWarningBanner(),
-          if (!_isDefaultDialer) SizedBox(height: layout.spacing),
           _buildSimSelectionCard(),
+          SizedBox(height: layout.spacing),
+          // Default Dialer Selection Option
+          InkWell(
+            onTap: _isDefaultDialer ? null : _requestDefaultDialer,
+            borderRadius: BorderRadius.circular(layout.cardRadius),
+            child: Container(
+              padding: EdgeInsets.all(layout.scale(12.0, 14.0)),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(layout.cardRadius),
+                border: Border.all(
+                  color: _isDefaultDialer
+                      ? const Color(0xFF10B981)
+                      : (isDark ? const Color(0xFF222435) : const Color(0xFFE5E7EB)),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    _isDefaultDialer ? Icons.check_circle_rounded : Icons.dialer_sip_rounded,
+                    color: _isDefaultDialer ? const Color(0xFF10B981) : const Color(0xFF6366F1),
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Default Dialer: Eazzio Telecaller',
+                          style: TextStyle(
+                            color: textColor,
+                            fontWeight: FontWeight.w600,
+                            fontSize: layout.scale(13.0, 14.0),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          _isDefaultDialer ? 'Selected as default dialer' : 'Tap to select Eazzio Telecaller as default',
+                          style: TextStyle(
+                            color: _isDefaultDialer ? const Color(0xFF10B981) : subtextColor,
+                            fontSize: layout.scale(11.0, 12.0),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!_isDefaultDialer)
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
+                    ),
+                ],
+              ),
+            ),
+          ),
           SizedBox(height: layout.spacing),
           Container(
             decoration: BoxDecoration(
@@ -3067,10 +3120,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       _buildPermissionWarningBanner(),
                       SizedBox(height: layout.scale(8.0, 12.0)),
                     ],
-                    if (!_isDefaultDialer) ...[
-                      _buildDialerWarningBanner(),
-                      SizedBox(height: layout.scale(8.0, 12.0)),
-                    ],
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -3130,7 +3179,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                               child: _buildTimerCard(
                                 title: 'Idle Time',
                                 value: _formatDuration(_telemetry.idleTime),
-                                target: '—',
+                                target: 'â€”',
                                 progress: null,
                                 valueColor: const Color(0xFFF59E0B),
                                 icon: Icons.hourglass_empty_rounded,
@@ -3221,11 +3270,9 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       ],
                     ),
                     SizedBox(height: layout.spacing),
-                    // ── Direct Calling shortcut card ──
-                    _buildDirectCallingCard(layout, isDark),
                     const Spacer(),
                     SizedBox(height: layout.spacing),
-                    // ── Start / Break / End Controls ──
+                    // â”€â”€ Start / Break / End Controls â”€â”€
                     Row(
                       children: [
                         // START button
@@ -3277,7 +3324,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                                 _telemetry.setBreakState(true);
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   const SnackBar(
-                                    content: Text('☕ Break started — timer is running'),
+                                    content: Text('â˜• Break started â€” timer is running'),
                                     backgroundColor: Color(0xFFA855F7),
                                     duration: Duration(seconds: 2),
                                   ),
@@ -3365,8 +3412,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               ? 'Caller Dashboard'
               : (_currentTabIndex == 1
                   ? 'Lead Manager'
-                  : (_currentTabIndex == 2 ? 'My Profile' : 'Settings')),
-          style: TextStyle(
+                  : (_currentTabIndex == 2 ? 'My Profile' : 'Settings')),          style: TextStyle(
             fontWeight: FontWeight.bold,
             color: textColor,
             fontSize: layout.fontSizeTitle,
@@ -3401,14 +3447,22 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ),
         ),
         child: BottomNavigationBar(
-          currentIndex: _currentTabIndex,
+          currentIndex: _currentTabIndex + 1,
           onTap: (index) {
+            if (index == 0) {
+              // Calling Pad â€” navigate directly to dedicated screen
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DirectCallScreen()),
+              );
+              return;
+            }
             setState(() {
-              _currentTabIndex = index;
+              _currentTabIndex = index - 1;
             });
-            if (index == 1) {
+            if (index == 2) {
               _loadLeadManagerData();
-            } else if (index == 2) {
+            } else if (index == 3) {
               _loadProfileData();
             }
           },
@@ -3420,6 +3474,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           selectedLabelStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11),
           unselectedLabelStyle: const TextStyle(fontWeight: FontWeight.normal, fontSize: 11),
           items: const [
+            BottomNavigationBarItem(
+              icon: Icon(Icons.dialpad_rounded),
+              activeIcon: Icon(Icons.dialpad_rounded, color: Color(0xFF6366F1)),
+              label: 'Calling Pad',
+            ),
             BottomNavigationBarItem(
               icon: Icon(Icons.dashboard_rounded),
               activeIcon: Icon(Icons.dashboard_rounded, color: Color(0xFF6366F1)),
@@ -3686,3 +3745,4 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     return '${s}s';
   }
 }
+

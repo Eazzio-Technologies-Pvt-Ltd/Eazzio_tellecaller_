@@ -63,8 +63,8 @@ exports.submitDirectCall = async (req, res) => {
 
     const logResult = await db.query(
       `INSERT INTO direct_call_logs
-        (contact_id, telecaller_id, phone_number, call_status, call_outcome, duration, feedback, follow_up_date, called_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+        (contact_id, telecaller_id, phone_number, call_status, call_outcome, duration, feedback, follow_up_date, calling_source, called_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'calling_pad', NOW())
        RETURNING *`,
       [contact.id, telecallerId, cleanPhone, callStatusDb, callOutcome, durationInt, feedback || '', followUpDate || null]
     );

@@ -630,6 +630,12 @@ class _CallingScreenState extends State<CallingScreen> {
     }
 
     // Submit log payload asynchronously to avoid UI lagging
+    // Determine calling source based on which tab is active
+    final myId = _profileUser?['id'];
+    String callingSource = 'company_lead';
+    if (_selectedTab == 0 && myId != null && contact['added_by'] == myId) {
+      callingSource = 'own_lead';
+    }
     ApiService.submitCallLog(
       contactId: contact['id'],
       callStatus: callStatus,
@@ -637,6 +643,7 @@ class _CallingScreenState extends State<CallingScreen> {
       feedback: feedback,
       followUpDate: followUp,
       recordingPath: recordingPath,
+      callingSource: callingSource,
     );
 
     // Move to next contact or complete daily flow
