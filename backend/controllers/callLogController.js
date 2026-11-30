@@ -851,6 +851,7 @@ exports.getAnalytics = async (req, res) => {
 
     let tsSubquery = '';
     let clSubquery = '';
+    let logsSubquery = '';
 
     if (isMonthActive) {
       tsSubquery = `
@@ -874,6 +875,22 @@ exports.getAnalytics = async (req, res) => {
           COALESCE(SUM(duration_seconds), 0) as talk_time
         FROM call_activities
         WHERE ${isPg ? "TO_CHAR(timestamp + INTERVAL '5 hours 30 minutes', 'YYYY-MM')" : "strftime('%Y-%m', timestamp, '+5 hours', '+30 minutes')"} = $1
+        GROUP BY telecaller_id
+      `;
+      logsSubquery = `
+        SELECT
+          telecaller_id,
+          COUNT(CASE WHEN call_status IN ('connected', 'answered') THEN 1 END) as connected_count,
+          COUNT(CASE WHEN call_status IN ('non-connected', 'not_answered', 'busy', 'switched_off') THEN 1 END) as non_connected_count,
+          COUNT(CASE WHEN call_status = 'received' THEN 1 END) as received_count,
+          COUNT(CASE WHEN call_status = 'missed' THEN 1 END) as missed_count,
+          COALESCE(SUM(CASE WHEN call_status IN ('connected', 'answered', 'received') THEN duration ELSE 0 END), 0) as talk_time
+        FROM (
+          SELECT telecaller_id, call_status, duration, called_at FROM call_logs
+          UNION ALL
+          SELECT telecaller_id, call_status, duration, called_at FROM direct_call_logs
+        ) all_logs
+        WHERE TO_CHAR(called_at + INTERVAL '5 hours 30 minutes', 'YYYY-MM') = $1
         GROUP BY telecaller_id
       `;
     } else {
@@ -900,6 +917,22 @@ exports.getAnalytics = async (req, res) => {
         WHERE ${isPg ? "(timestamp + INTERVAL '5 hours 30 minutes')::date" : "date(timestamp, '+5 hours', '+30 minutes')"} = $1
         GROUP BY telecaller_id
       `;
+      logsSubquery = `
+        SELECT
+          telecaller_id,
+          COUNT(CASE WHEN call_status IN ('connected', 'answered') THEN 1 END) as connected_count,
+          COUNT(CASE WHEN call_status IN ('non-connected', 'not_answered', 'busy', 'switched_off') THEN 1 END) as non_connected_count,
+          COUNT(CASE WHEN call_status = 'received' THEN 1 END) as received_count,
+          COUNT(CASE WHEN call_status = 'missed' THEN 1 END) as missed_count,
+          COALESCE(SUM(CASE WHEN call_status IN ('connected', 'answered', 'received') THEN duration ELSE 0 END), 0) as talk_time
+        FROM (
+          SELECT telecaller_id, call_status, duration, called_at FROM call_logs
+          UNION ALL
+          SELECT telecaller_id, call_status, duration, called_at FROM direct_call_logs
+        ) all_logs
+        WHERE (called_at + INTERVAL '5 hours 30 minutes')::date = $1::date
+        GROUP BY telecaller_id
+      `;
     }
 
     const callers = await db.query(`
@@ -909,16 +942,17 @@ exports.getAnalytics = async (req, res) => {
         u.email, 
         u.status,
         COALESCE(ts.working_time, 0) as working_time,
-        COALESCE(cl.talk_time, 0) as calling_time,
+        GREATEST(COALESCE(cl.talk_time, 0), COALESCE(lg.talk_time, 0), COALESCE(ts.calling_time, 0)) as calling_time,
         COALESCE(ts.idle_time, 0) as idle_time,
         COALESCE(ts.break_time, 0) as break_time,
-        COALESCE(cl.connected_count, 0) as connected_count,
-        COALESCE(cl.non_connected_count, 0) as non_connected_count,
-        COALESCE(cl.received_count, 0) as received_count,
-        COALESCE(cl.missed_count, 0) as missed_count
+        GREATEST(COALESCE(cl.connected_count, 0), COALESCE(lg.connected_count, 0)) as connected_count,
+        GREATEST(COALESCE(cl.non_connected_count, 0), COALESCE(lg.non_connected_count, 0)) as non_connected_count,
+        GREATEST(COALESCE(cl.received_count, 0), COALESCE(lg.received_count, 0)) as received_count,
+        GREATEST(COALESCE(cl.missed_count, 0), COALESCE(lg.missed_count, 0)) as missed_count
       FROM users u
       LEFT JOIN (${tsSubquery}) ts ON u.id = ts.telecaller_id
       LEFT JOIN (${clSubquery}) cl ON u.id = cl.telecaller_id
+      LEFT JOIN (${logsSubquery}) lg ON u.id = lg.telecaller_id
       WHERE u.role = 'telecaller'
     `, [activeDate]);
 

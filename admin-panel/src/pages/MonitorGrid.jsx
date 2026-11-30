@@ -22,10 +22,12 @@ const STATUS_META = {
 };
 
 const formatDur = (secs) => {
-  if (!secs) return '—';
-  const h = Math.floor(secs / 3600);
-  const m = Math.floor((secs % 3600) / 60);
-  const s = secs % 60;
+  if (secs === null || secs === undefined) return '—';
+  const num = Number(secs) || 0;
+  if (num <= 0) return '0s';
+  const h = Math.floor(num / 3600);
+  const m = Math.floor((num % 3600) / 60);
+  const s = num % 60;
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
