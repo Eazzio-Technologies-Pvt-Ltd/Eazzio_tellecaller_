@@ -493,6 +493,43 @@ exports.markPaid = async (req, res) => {
   }
 };
 
+exports.deletePayroll = async (req, res) => {
+  const calcId = parseInt(req.params.id, 10);
+  if (!Number.isInteger(calcId) || calcId <= 0) {
+    return res.status(400).json({ error: 'Invalid payroll record ID.' });
+  }
+
+  try {
+    const existingRes = await db.query(
+      'SELECT id, telecaller_id, month, status, total_payable FROM salary_calculations WHERE id = $1',
+      [calcId]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Payroll record not found.' });
+    }
+    const calc = existingRes.rows[0];
+    if (calc.status === 'paid') {
+      return res.status(400).json({ error: 'Cannot delete a paid payroll record.' });
+    }
+
+    await db.query('DELETE FROM salary_calculations WHERE id = $1', [calcId]);
+
+    await writeAuditLog({
+      entityType: 'calculation',
+      entityId: calcId,
+      telecallerId: calc.telecaller_id,
+      action: 'delete',
+      req,
+      details: { month: calc.month, status: calc.status, totalPayable: calc.total_payable }
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('deletePayroll error:', error);
+    res.status(500).json({ error: 'Server error deleting payroll record.' });
+  }
+};
+
 exports.exportPayrollCsv = async (req, res) => {
   try {
     const month = /^\d{4}-\d{2}$/.test(req.query.month || '')

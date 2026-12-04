@@ -16,6 +16,7 @@ router.get('/assignments', authMiddleware('admin'), salaryController.listAssignm
 router.post('/assignments', authMiddleware('admin'), salaryController.assignPlan);
 
 router.get('/payroll', authMiddleware('admin'), salaryController.getPayroll);
+router.delete('/payroll/:id', authMiddleware('admin'), salaryController.deletePayroll);
 router.post('/payroll/:id/adjust', authMiddleware('admin'), salaryController.addAdjustment);
 router.post('/payroll/:id/approve', authMiddleware('admin'), salaryController.approvePayroll);
 router.post('/payroll/:id/mark-paid', authMiddleware('admin'), salaryController.markPaid);

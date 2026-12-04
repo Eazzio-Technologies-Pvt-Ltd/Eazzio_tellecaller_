@@ -235,6 +235,25 @@ export default function SalaryPayroll({ token }) {
     loadData();
   };
 
+  const handleDeletePayroll = async (row) => {
+    if (!window.confirm(`Delete payroll record for ${row.telecaller_name} (${row.month})?`)) return;
+    setError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/salary/payroll/${row.id}`, {
+        method: 'DELETE',
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to delete payroll record');
+        return;
+      }
+      loadData();
+    } catch (err) {
+      setError(err.message || 'Failed to delete payroll record');
+    }
+  };
+
   const handleReviewSale = async (saleId, status) => {
     let rejectionReason = '';
     if (status === 'rejected') {
@@ -375,6 +394,14 @@ export default function SalaryPayroll({ token }) {
                       )}
                       {row.status === 'approved' && (
                         <button onClick={() => handleMarkPaid(row.id)} style={{ padding: '4px 8px', borderRadius: '6px', background: '#10b981', color: '#fff', border: 'none', cursor: 'pointer' }}>Mark Paid</button>
+                      )}
+                      {row.status !== 'paid' && (
+                        <button
+                          onClick={() => handleDeletePayroll(row)}
+                          style={{ padding: '4px 8px', borderRadius: '6px', background: 'rgba(239,68,68,0.12)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.35)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        >
+                          <Trash2 size={13} /> Delete
+                        </button>
                       )}
                     </td>
                   </tr>
