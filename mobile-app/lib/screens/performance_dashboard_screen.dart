@@ -12,7 +12,7 @@ class PerformanceDashboardScreen extends StatefulWidget {
   State<PerformanceDashboardScreen> createState() => _PerformanceDashboardScreenState();
 }
 
-class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen> {
+class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen> with WidgetsBindingObserver {
   String _range = 'today';
   DateTimeRange? _customRange;
   bool _loading = true;
@@ -23,7 +23,26 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadAll();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshPermissions();
+    }
+  }
+
+  Future<void> _refreshPermissions() async {
+    final perms = await WorkTimeTracker.instance.checkPermissionsStatus();
+    if (mounted) setState(() => _perms = perms);
   }
 
   Future<void> _loadAll() async {
@@ -130,8 +149,12 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
     final num salesSharePct = (summary['salesSharePct'] as num?) ?? 0;
     final num convPct = (summary['conversionPct'] as num?) ?? 0;
 
-    final bool missingPerms = Platform.isAndroid &&
-        (_perms['usageAccess'] != true || _perms['callLog'] != true);
+    final List<String> missingList = [];
+    if (Platform.isAndroid) {
+      if (_perms['usageAccess'] != true) missingList.add('Usage Access');
+      if (_perms['callLog'] != true) missingList.add('Call Log');
+    }
+    final bool missingPerms = missingList.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(
@@ -198,14 +221,14 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: Colors.orange),
                   ),
-                  child: const Row(
+                  child: Row(
                     children: [
-                      Icon(Icons.warning_amber_rounded, color: Colors.orange),
-                      SizedBox(width: 8),
+                      const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Some tracking permissions are missing. Data may be marked incomplete. Tap to configure.',
-                          style: TextStyle(fontSize: 12.5),
+                          'Missing: ${missingList.join(', ')}. Data may be marked incomplete. Tap to configure.',
+                          style: const TextStyle(fontSize: 12.5),
                         ),
                       ),
                     ],

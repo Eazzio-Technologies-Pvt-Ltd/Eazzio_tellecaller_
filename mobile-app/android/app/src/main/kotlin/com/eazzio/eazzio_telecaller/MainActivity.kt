@@ -10,6 +10,17 @@ import android.os.Build
 
 class MainActivity: FlutterActivity() {
     private val CHANNEL = "com.eazzio.eazzio_telecaller/app_control"
+    private var pendingCallLogPermissionResult: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 && pendingCallLogPermissionResult != null) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            pendingCallLogPermissionResult?.success(granted)
+            pendingCallLogPermissionResult = null
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -68,12 +79,20 @@ class MainActivity: FlutterActivity() {
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 result.success(granted)
             } else if (call.method == "requestCallLogPermission") {
-                androidx.core.app.ActivityCompat.requestPermissions(
+                val alreadyGranted = androidx.core.content.ContextCompat.checkSelfPermission(
                     this,
-                    arrayOf(android.Manifest.permission.READ_CALL_LOG),
-                    101
-                )
-                result.success(true)
+                    android.Manifest.permission.READ_CALL_LOG
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                if (alreadyGranted) {
+                    result.success(true)
+                } else {
+                    pendingCallLogPermissionResult = result
+                    androidx.core.app.ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(android.Manifest.permission.READ_CALL_LOG),
+                        101
+                    )
+                }
             } else if (call.method == "getLastCallDetails") {
                 try {
                     val cursor = contentResolver.query(
@@ -339,7 +358,25 @@ class MainActivity: FlutterActivity() {
                             packageName
                         )
                     }
-                    result.success(mode == android.app.AppOpsManager.MODE_ALLOWED)
+                    var granted = if (mode == android.app.AppOpsManager.MODE_DEFAULT) {
+                        checkCallingOrSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) ==
+                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                    } else {
+                        mode == android.app.AppOpsManager.MODE_ALLOWED
+                    }
+                    if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+                        val now = System.currentTimeMillis()
+                        val stats = usm.queryUsageStats(
+                            android.app.usage.UsageStatsManager.INTERVAL_DAILY,
+                            now - 24 * 60 * 60 * 1000L,
+                            now
+                        )
+                        if (stats != null && stats.isNotEmpty()) {
+                            granted = true
+                        }
+                    }
+                    result.success(granted)
                 } catch (e: Exception) {
                     result.success(false)
                 }
