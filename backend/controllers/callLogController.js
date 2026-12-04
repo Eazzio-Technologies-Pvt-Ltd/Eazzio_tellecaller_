@@ -852,6 +852,7 @@ exports.getAnalytics = async (req, res) => {
     let tsSubquery = '';
     let clSubquery = '';
     let logsSubquery = '';
+    let dpSubquery = '';
 
     if (isMonthActive) {
       tsSubquery = `
@@ -891,6 +892,18 @@ exports.getAnalytics = async (req, res) => {
           SELECT telecaller_id, call_status, duration, called_at FROM direct_call_logs
         ) all_logs
         WHERE TO_CHAR(called_at + INTERVAL '5 hours 30 minutes', 'YYYY-MM') = $1
+        GROUP BY telecaller_id
+      `;
+      dpSubquery = `
+        SELECT
+          telecaller_id,
+          COALESCE(SUM(working_seconds), 0) as working_time,
+          COALESCE(SUM(calling_seconds), 0) as calling_time,
+          COALESCE(SUM(connected_calls), 0) as connected_count,
+          COALESCE(SUM(not_connected_calls), 0) as non_connected_count,
+          COALESCE(SUM(missed_calls), 0) as missed_count
+        FROM daily_performance
+        WHERE TO_CHAR(date, 'YYYY-MM') = $1
         GROUP BY telecaller_id
       `;
     } else {
@@ -933,6 +946,18 @@ exports.getAnalytics = async (req, res) => {
         WHERE (called_at + INTERVAL '5 hours 30 minutes')::date = $1::date
         GROUP BY telecaller_id
       `;
+      dpSubquery = `
+        SELECT
+          telecaller_id,
+          COALESCE(SUM(working_seconds), 0) as working_time,
+          COALESCE(SUM(calling_seconds), 0) as calling_time,
+          COALESCE(SUM(connected_calls), 0) as connected_count,
+          COALESCE(SUM(not_connected_calls), 0) as non_connected_count,
+          COALESCE(SUM(missed_calls), 0) as missed_count
+        FROM daily_performance
+        WHERE date = $1::date
+        GROUP BY telecaller_id
+      `;
     }
 
     const callers = await db.query(`
@@ -941,31 +966,23 @@ exports.getAnalytics = async (req, res) => {
         u.name, 
         u.email, 
         u.status,
-        COALESCE(ts.working_time, 0) as working_time,
-        GREATEST(COALESCE(cl.talk_time, 0), COALESCE(lg.talk_time, 0), COALESCE(ts.calling_time, 0)) as calling_time,
+        GREATEST(COALESCE(ts.working_time, 0), COALESCE(dp.working_time, 0)) as working_time,
+        GREATEST(COALESCE(cl.talk_time, 0), COALESCE(lg.talk_time, 0), COALESCE(ts.calling_time, 0), COALESCE(dp.calling_time, 0)) as calling_time,
         COALESCE(ts.idle_time, 0) as idle_time,
         COALESCE(ts.break_time, 0) as break_time,
-        GREATEST(COALESCE(cl.connected_count, 0), COALESCE(lg.connected_count, 0)) as connected_count,
-        GREATEST(COALESCE(cl.non_connected_count, 0), COALESCE(lg.non_connected_count, 0)) as non_connected_count,
+        GREATEST(COALESCE(cl.connected_count, 0), COALESCE(lg.connected_count, 0), COALESCE(dp.connected_count, 0)) as connected_count,
+        GREATEST(COALESCE(cl.non_connected_count, 0), COALESCE(lg.non_connected_count, 0), COALESCE(dp.non_connected_count, 0)) as non_connected_count,
         GREATEST(COALESCE(cl.received_count, 0), COALESCE(lg.received_count, 0)) as received_count,
-        GREATEST(COALESCE(cl.missed_count, 0), COALESCE(lg.missed_count, 0)) as missed_count
+        GREATEST(COALESCE(cl.missed_count, 0), COALESCE(lg.missed_count, 0), COALESCE(dp.missed_count, 0)) as missed_count
       FROM users u
       LEFT JOIN (${tsSubquery}) ts ON u.id = ts.telecaller_id
       LEFT JOIN (${clSubquery}) cl ON u.id = cl.telecaller_id
       LEFT JOIN (${logsSubquery}) lg ON u.id = lg.telecaller_id
+      LEFT JOIN (${dpSubquery}) dp ON u.id = dp.telecaller_id
       WHERE u.role = 'telecaller'
     `, [activeDate]);
 
     const overviewRow = overview.rows[0] || {};
-    const formattedOverview = {
-      total_contacts: parseInt(overviewRow.total_contacts, 10) || 0,
-      connected_calls: parseInt(overviewRow.connected_calls, 10) || 0,
-      non_connected_calls: parseInt(overviewRow.non_connected_calls, 10) || 0,
-      received_calls: parseInt(overviewRow.received_calls, 10) || 0,
-      missed_calls: parseInt(overviewRow.missed_calls, 10) || 0,
-      total_talk_time: parseInt(overviewRow.total_talk_time, 10) || 0,
-    };
-
     const formattedCallers = (callers.rows || []).map(tc => ({
       ...tc,
       working_time: parseInt(tc.working_time, 10) || 0,
@@ -977,6 +994,30 @@ exports.getAnalytics = async (req, res) => {
       received_count: parseInt(tc.received_count, 10) || 0,
       missed_count: parseInt(tc.missed_count, 10) || 0,
     }));
+
+    const scopedCallers = parsedId
+      ? formattedCallers.filter(tc => tc.id === parsedId)
+      : formattedCallers;
+
+    const summedFromCallers = scopedCallers.reduce(
+      (acc, tc) => ({
+        connected_calls: acc.connected_calls + tc.connected_count,
+        non_connected_calls: acc.non_connected_calls + tc.non_connected_count,
+        received_calls: acc.received_calls + tc.received_count,
+        missed_calls: acc.missed_calls + tc.missed_count,
+        total_talk_time: acc.total_talk_time + tc.calling_time,
+      }),
+      { connected_calls: 0, non_connected_calls: 0, received_calls: 0, missed_calls: 0, total_talk_time: 0 }
+    );
+
+    const formattedOverview = {
+      total_contacts: parseInt(overviewRow.total_contacts, 10) || 0,
+      connected_calls: Math.max(parseInt(overviewRow.connected_calls, 10) || 0, summedFromCallers.connected_calls),
+      non_connected_calls: Math.max(parseInt(overviewRow.non_connected_calls, 10) || 0, summedFromCallers.non_connected_calls),
+      received_calls: Math.max(parseInt(overviewRow.received_calls, 10) || 0, summedFromCallers.received_calls),
+      missed_calls: Math.max(parseInt(overviewRow.missed_calls, 10) || 0, summedFromCallers.missed_calls),
+      total_talk_time: Math.max(parseInt(overviewRow.total_talk_time, 10) || 0, summedFromCallers.total_talk_time),
+    };
 
     res.json({
       overview: formattedOverview,
