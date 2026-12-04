@@ -10,8 +10,11 @@ require('dotenv').config();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Enable CORS and JSON parsing
-app.use(cors());
+// Enable CORS (with credentials for httpOnly refresh cookies) and JSON parsing
+app.use(cors({
+  origin: process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : true,
+  credentials: true
+}));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -59,6 +62,9 @@ const callLogRoutes = require('./routes/callLogRoutes');
 const notificationRoutes = require('./routes/notificationRoutes');
 const supportRoutes = require('./routes/supportRoutes');
 const directCallRoutes = require('./routes/directCallRoutes');
+const syncRoutes = require('./routes/syncRoutes');
+const performanceRoutes = require('./routes/performanceRoutes');
+const salaryRoutes = require('./routes/salaryRoutes');
 
 app.use('/api/auth', authRoutes);
 app.use('/api/contacts', contactRoutes);
@@ -67,6 +73,9 @@ app.use('/api/call-logs', callLogRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/direct-calls', directCallRoutes);
+app.use('/api/sync', syncRoutes);
+app.use('/api/performance', performanceRoutes);
+app.use('/api/salary', salaryRoutes);
 
 // Health check endpoint
 app.get('/health', (req, res) => {
@@ -178,6 +187,12 @@ db.initializeSchema()
       
       // Periodically clean up expired demo companies (every 30 seconds)
       setInterval(cleanupDemoCompanies, 30000);
+
+      // Nightly salary recalculation job (runs every 12 hours using Asia/Kolkata month boundaries)
+      const { recalculateMonthForAllCompanies } = require('./services/salaryService');
+      setInterval(() => {
+        recalculateMonthForAllCompanies().catch((e) => console.error('Nightly salary job error:', e.message));
+      }, 12 * 60 * 60 * 1000);
       
       // Get and print local network IP addresses
       let primaryIp = 'localhost';

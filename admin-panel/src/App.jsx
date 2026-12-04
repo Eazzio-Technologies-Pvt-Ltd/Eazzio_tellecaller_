@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import API_BASE_URL from './config/api';
+import API_BASE_URL, { refreshAccessToken } from './config/api';
 import Sidebar from './components/Sidebar';
 import Dashboard from './pages/Dashboard';
 import Telecallers from './pages/Telecallers';
@@ -15,6 +15,8 @@ import HelpDesk from './pages/HelpDesk';
 import SupportTickets from './pages/SupportTickets';
 import FollowUpTransfers from './pages/FollowUpTransfers';
 import Settings from './pages/Settings';
+import PerformanceReports from './pages/PerformanceReports';
+import SalaryPayroll from './pages/SalaryPayroll';
 import { Mail, Lock, LogIn, AlertCircle, Menu, X, ShieldCheck, ArrowLeft, RefreshCw, Phone, Users, TrendingUp, Shield, Zap, Building2, Eye, EyeOff, Briefcase, Tag, Smartphone } from 'lucide-react';
 import Logo from './components/Logo';
 
@@ -522,17 +524,40 @@ const App = () => {
   };
 
   useEffect(() => {
+    const onRefreshed = (e) => {
+      if (e.detail?.token) {
+        setToken(e.detail.token);
+      }
+    };
+    const onForceLogout = () => {
+      localStorage.removeItem('token');
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('eazzio-token-refreshed', onRefreshed);
+    window.addEventListener('eazzio-auth-logout', onForceLogout);
+    return () => {
+      window.removeEventListener('eazzio-token-refreshed', onRefreshed);
+      window.removeEventListener('eazzio-auth-logout', onForceLogout);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      // Attempt silent restore via httpOnly refresh cookie if present
+      refreshAccessToken();
+      return;
+    }
     if (token) {
       // Validate token & get current user
       fetch(`${API_BASE_URL}/api/auth/me`, {
         headers: {
           'Authorization': `Bearer ${token}`
-        }
+        },
+        credentials: 'include'
       })
         .then(res => {
           if (!res.ok) {
-            // Only log out if it is an explicit authentication error (401 Unauthorized, 403 Forbidden, 404 Not Found)
-            // This keeps user logged in during backend restarts or network drops
             if (res.status === 401 || res.status === 403 || res.status === 404) {
               handleLogout();
             }
@@ -583,7 +608,8 @@ const App = () => {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email, password })
+        credentials: 'include',
+        body: JSON.stringify({ email, password, clientType: 'web' })
       });
 
       const data = await response.json();
@@ -772,7 +798,16 @@ const App = () => {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch(`${API_BASE_URL}/api/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
+    } catch (_) {
+      // ignore network error on logout
+    }
     localStorage.removeItem('token');
     setToken(null);
     setUser(null);
@@ -819,6 +854,10 @@ const App = () => {
         return <FollowUpTransfers />;
       case 'call-logs':
         return <CallLogs user={user} setActiveTab={setActiveTab} />;
+      case 'performance':
+        return <PerformanceReports token={token} />;
+      case 'salary-payroll':
+        return <SalaryPayroll token={token} />;
       case 'accounts':
         return <TelecallerAccounts />;
       case 'billing':

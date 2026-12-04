@@ -14,6 +14,9 @@ import 'package:eazzio_telecaller/services/call_service.dart';
 import 'package:eazzio_telecaller/screens/calling_screen.dart';
 import 'package:eazzio_telecaller/screens/direct_call_screen.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
+import 'package:eazzio_telecaller/screens/performance_dashboard_screen.dart';
+import 'package:eazzio_telecaller/screens/salary_targets_screen.dart';
+import 'package:eazzio_telecaller/services/work_time_tracker.dart';
 import 'package:eazzio_telecaller/main.dart';
 import 'package:eazzio_telecaller/services/layout_service.dart';
 
@@ -31,6 +34,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   Timer? _uiRefreshTimer;
   Timer? _syncTimer;
   bool _isSyncing = false;
+  bool _endConfirmArmed = false;
+  Timer? _endResetTimer;
   List<Map<String, dynamic>> _availableSims = [];
   bool _loadingSims = false;
   bool _permissionDenied = false;
@@ -338,32 +343,12 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
-      SharedPreferences.getInstance().then((prefs) {
-        if (!prefs.containsKey('backgrounded_at_ms')) {
-          prefs.setInt('backgrounded_at_ms', DateTime.now().millisecondsSinceEpoch);
-        }
-      });
+      WorkTimeTracker.instance.onAppPaused();
     } else if (state == AppLifecycleState.resumed) {
-      SharedPreferences.getInstance().then((prefs) async {
-        final int? bgAtMs = prefs.getInt('backgrounded_at_ms');
-        await prefs.remove('backgrounded_at_ms');
-        if (bgAtMs != null && _lastPhoneState != PhoneStateStatus.CALL_STARTED) {
-          final int elapsedMs = DateTime.now().millisecondsSinceEpoch - bgAtMs;
-          if (elapsedMs >= 5 * 60 * 1000) {
-            await _telemetry.stopSession();
-            await ApiService.logout();
-            if (mounted) {
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const LoginScreen()),
-                (route) => false,
-              );
-            }
-            return;
-          }
-        }
-        _checkCallPermissions();
-        _syncCallLogs();
-      });
+      WorkTimeTracker.instance.onAppResumed();
+      _checkCallPermissions();
+      _syncCallLogs();
+      WorkTimeTracker.instance.syncNow();
     }
   }
 
@@ -890,7 +875,10 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           _callStartTimestamp = null;
         }
         Future.delayed(const Duration(seconds: 2), () {
-          if (mounted) _syncCallLogs();
+          if (mounted) {
+            _syncCallLogs();
+            WorkTimeTracker.instance.syncNow();
+          }
         });
       }
     });
@@ -914,6 +902,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           _showBatteryOptimizationDialog();
         }
       });
+    });
+
+    WorkTimeTracker.instance.initFromServer().then((_) {
+      WorkTimeTracker.instance.onAppResumed();
+      WorkTimeTracker.instance.syncNow();
     });
 
     _syncTimer = Timer.periodic(const Duration(seconds: 15), (timer) {
@@ -3163,7 +3156,55 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               onTap: _showCallReportDialog,
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 12),
+          Card(
+            color: cardColor,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: ListTile(
+              leading: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0x1A10B981) : const Color(0xFFD1FAE5),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFF059669), size: 20),
+              ),
+              title: Text('My Salary and Targets', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+              trailing: Icon(Icons.chevron_right_rounded, color: subtextColor),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const SalaryTargetsScreen()),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            color: cardColor,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: ListTile(
+              leading: Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0x1A6366F1) : const Color(0xFFE0E7FF),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.insights_rounded, color: Color(0xFF4F46E5), size: 20),
+              ),
+              title: Text('My Performance & Work Tracking', style: TextStyle(color: textColor, fontWeight: FontWeight.w600, fontSize: 14)),
+              trailing: Icon(Icons.chevron_right_rounded, color: subtextColor),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PerformanceDashboardScreen()),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
           OutlinedButton.icon(
             onPressed: _handleLogout,
             icon: const Icon(Icons.logout_rounded, color: Color(0xFFEF4444), size: 18),
@@ -3562,25 +3603,50 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                         ),
                       ),
                       const SizedBox(width: 8),
-                      // END button
+                      // END button (2-tap logout)
                       Expanded(
                         flex: 2,
                         child: SizedBox(
                           height: 52,
                           child: OutlinedButton(
                             onPressed: () async {
+                              if (!_endConfirmArmed) {
+                                setState(() => _endConfirmArmed = true);
+                                _endResetTimer?.cancel();
+                                _endResetTimer = Timer(const Duration(seconds: 3), () {
+                                  if (mounted) setState(() => _endConfirmArmed = false);
+                                });
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Tap End again to logout'),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                                return;
+                              }
+                              _endResetTimer?.cancel();
                               await _telemetry.stopSession();
-                              ApiService.logout();
+                              await ApiService.logout();
                               if (mounted) {
-                                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                                Navigator.of(context).pushAndRemoveUntil(
+                                  MaterialPageRoute(builder: (_) => const LoginScreen()),
+                                  (route) => false,
+                                );
                               }
                             },
                             style: OutlinedButton.styleFrom(
                               side: BorderSide(color: isDark ? const Color(0xFF7F1D1D) : const Color(0xFFFECACA)),
-                              backgroundColor: cardColor,
+                              backgroundColor: _endConfirmArmed ? const Color(0xFFDC2626) : cardColor,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                             ),
-                            child: const Text('End', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.w700, fontSize: 14)),
+                            child: Text(
+                              _endConfirmArmed ? 'Confirm' : 'End',
+                              style: TextStyle(
+                                color: _endConfirmArmed ? Colors.white : const Color(0xFFDC2626),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14,
+                              ),
+                            ),
                           ),
                         ),
                       ),

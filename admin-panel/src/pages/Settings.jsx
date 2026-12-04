@@ -3,10 +3,17 @@ import API_BASE_URL from '../config/api';
 import { Settings as SettingsIcon, Save, RefreshCw, AlertCircle, CheckCircle2, Sliders, Phone, Clock, Shield } from 'lucide-react';
 
 const Settings = ({ user }) => {
-  // Company call limits (synced to server)
+  // Company call limits & tracking config (synced to server)
   const [workTime, setWorkTime] = useState(8);
   const [talkTime, setTalkTime] = useState(4);
   const [proxyTime, setProxyTime] = useState(10);
+  const [timezone, setTimezone] = useState('Asia/Kolkata');
+  const [shiftStartTime, setShiftStartTime] = useState('09:30');
+  const [shiftEndTime, setShiftEndTime] = useState('18:30');
+  const [allowedWorkAppsText, setAllowedWorkAppsText] = useState('com.google.android.dialer, com.android.dialer, com.samsung.android.dialer, com.whatsapp.w4b');
+  const [targetCallingEfficiency, setTargetCallingEfficiency] = useState(50);
+  const [targetTalkTimeUtilisation, setTargetTalkTimeUtilisation] = useState(40);
+  const [targetConversion, setTargetConversion] = useState(15);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
@@ -31,6 +38,13 @@ const Settings = ({ user }) => {
         setWorkTime(data.workTimeLimitHours);
         setTalkTime(data.talkTimeLimitHours);
         setProxyTime(data.proxyLimitMinutes);
+        if (data.timezone) setTimezone(data.timezone);
+        if (data.shiftStartTime) setShiftStartTime(data.shiftStartTime);
+        if (data.shiftEndTime) setShiftEndTime(data.shiftEndTime);
+        if (Array.isArray(data.allowedWorkApps)) setAllowedWorkAppsText(data.allowedWorkApps.join(', '));
+        if (data.targetCallingEfficiency !== undefined) setTargetCallingEfficiency(data.targetCallingEfficiency);
+        if (data.targetTalkTimeUtilisation !== undefined) setTargetTalkTimeUtilisation(data.targetTalkTimeUtilisation);
+        if (data.targetConversion !== undefined) setTargetConversion(data.targetConversion);
       }
     } catch (err) {
       console.error('Error fetching settings:', err);
@@ -58,7 +72,14 @@ const Settings = ({ user }) => {
         body: JSON.stringify({
           workTimeLimitHours: workTime,
           talkTimeLimitHours: talkTime,
-          proxyLimitMinutes: proxyTime
+          proxyLimitMinutes: proxyTime,
+          timezone,
+          shiftStartTime,
+          shiftEndTime,
+          allowedWorkApps: allowedWorkAppsText.split(',').map((s) => s.trim()).filter(Boolean),
+          targetCallingEfficiency,
+          targetTalkTimeUtilisation,
+          targetConversion
         })
       });
       if (res.ok) {
@@ -172,6 +193,40 @@ const Settings = ({ user }) => {
                   {saving ? <><RefreshCw size={15} className="spin" /> Syncing...</> : <><Save size={15} /> Save Dialer Settings</>}
                 </button>
               </div>
+            <div style={styles.formGroup}>
+              <label style={styles.label}>Company Timezone</label>
+              <input type="text" value={timezone} onChange={(e) => setTimezone(e.target.value)} style={styles.input} />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', ...styles.formGroup }}>
+              <div>
+                <label style={styles.label}>Shift Start (24h)</label>
+                <input type="time" value={shiftStartTime} onChange={(e) => setShiftStartTime(e.target.value)} style={styles.input} />
+              </div>
+              <div>
+                <label style={styles.label}>Shift End (24h)</label>
+                <input type="time" value={shiftEndTime} onChange={(e) => setShiftEndTime(e.target.value)} style={styles.input} />
+              </div>
+            </div>
+            <div style={styles.formGroup}>
+              <label style={styles.label}>Allow-listed Work App Packages (comma-separated)</label>
+              <input type="text" value={allowedWorkAppsText} onChange={(e) => setAllowedWorkAppsText(e.target.value)} style={styles.input} />
+              <small style={styles.helpText}>Only these Android package names are counted via UsageStatsManager.</small>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', ...styles.formGroup }}>
+              <div>
+                <label style={styles.label}>Efficiency Target %</label>
+                <input type="number" min="0" max="100" value={targetCallingEfficiency} onChange={(e) => setTargetCallingEfficiency(e.target.value)} style={styles.input} />
+              </div>
+              <div>
+                <label style={styles.label}>Utilisation Target %</label>
+                <input type="number" min="0" max="100" value={targetTalkTimeUtilisation} onChange={(e) => setTargetTalkTimeUtilisation(e.target.value)} style={styles.input} />
+              </div>
+              <div>
+                <label style={styles.label}>Conversion Target %</label>
+                <input type="number" min="0" max="100" value={targetConversion} onChange={(e) => setTargetConversion(e.target.value)} style={styles.input} />
+              </div>
+            </div>
+
             </form>
           )}
         </section>

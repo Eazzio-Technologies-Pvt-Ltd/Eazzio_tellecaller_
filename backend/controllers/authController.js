@@ -1,7 +1,108 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
 const db = require('../config/database');
 const nodemailer = require('nodemailer');
+
+const ACCESS_TOKEN_EXPIRY = '15m';
+const ACCESS_TOKEN_SECONDS = 15 * 60;
+const REFRESH_TOKEN_DAYS = 90;
+const REFRESH_COOKIE_NAME = 'eazzio_refresh_token';
+
+function hashToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+}
+
+function parseCookies(req) {
+  const header = req.headers && req.headers.cookie;
+  const cookies = {};
+  if (!header) return cookies;
+  header.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx > -1) {
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      try {
+        cookies[key] = decodeURIComponent(val);
+      } catch (_) {
+        cookies[key] = val;
+      }
+    }
+  });
+  return cookies;
+}
+
+function isHttpsRequest(req) {
+  return Boolean(req.secure || (req.headers && req.headers['x-forwarded-proto'] === 'https'));
+}
+
+function setRefreshCookie(res, req, rawToken) {
+  const maxAgeMs = REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000;
+  res.cookie(REFRESH_COOKIE_NAME, rawToken, {
+    httpOnly: true,
+    secure: isHttpsRequest(req),
+    sameSite: isHttpsRequest(req) ? 'none' : 'lax',
+    path: '/api/auth',
+    maxAge: maxAgeMs
+  });
+}
+
+function clearRefreshCookie(res, req) {
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttpsRequest(req),
+    sameSite: isHttpsRequest(req) ? 'none' : 'lax',
+    path: '/api/auth'
+  });
+}
+
+async function upsertDevice({ userId, deviceUid, platform, deviceName, appVersion }) {
+  if (!deviceUid) return null;
+  const existing = await db.query('SELECT id, revoked_at FROM devices WHERE user_id = $1 AND device_uid = $2', [userId, deviceUid]);
+  if (existing.rows.length > 0) {
+    const dev = existing.rows[0];
+    await db.query(
+      `UPDATE devices SET platform = COALESCE($1, platform), device_name = COALESCE($2, device_name), app_version = COALESCE($3, app_version), revoked_at = NULL, last_sync_at = CURRENT_TIMESTAMP WHERE id = $4`,
+      [platform || null, deviceName || null, appVersion || null, dev.id]
+    );
+    return dev.id;
+  }
+  const inserted = await db.query(
+    `INSERT INTO devices (user_id, device_uid, platform, device_name, app_version, last_sync_at) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP) RETURNING id`,
+    [userId, deviceUid, platform || 'android', deviceName || null, appVersion || null]
+  );
+  return inserted.rows[0].id;
+}
+
+function signAccessToken(payload) {
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: ACCESS_TOKEN_EXPIRY });
+}
+
+async function createRefreshTokenRecord({ userId, companyRegNum, role, deviceId }) {
+  const rawToken = crypto.randomBytes(48).toString('hex');
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
+  const res = await db.queryMain(
+    `INSERT INTO refresh_tokens (user_id, company_reg_num, role, device_id, token_hash, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    [userId, companyRegNum || null, role, deviceId || null, tokenHash, expiresAt]
+  );
+  return { id: res.rows[0].id, rawToken };
+}
+
+async function revokeUserRefreshTokens({ userId, companyRegNum, role }) {
+  if (companyRegNum) {
+    await db.queryMain(
+      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND company_reg_num = $2 AND ($3::text IS NULL OR role = $3) AND revoked_at IS NULL`,
+      [userId, companyRegNum, role || null]
+    );
+  } else {
+    await db.queryMain(
+      `UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND company_reg_num IS NULL AND revoked_at IS NULL`,
+      [userId]
+    );
+  }
+}
 
 function getTrackingDate(dateInput) {
   if (typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
@@ -113,7 +214,7 @@ exports.register = async (req, res) => {
 
 // Login User
 exports.login = async (req, res) => {
-  const { email, password, companyRegNum } = req.body;
+  const { email, password, companyRegNum, deviceUid, platform, deviceName, appVersion, clientType } = req.body;
 
   if (!email) {
     return res.status(400).json({ error: 'Please provide email or mobile number.' });
@@ -150,6 +251,9 @@ exports.login = async (req, res) => {
       if (user.role !== 'telecaller') {
         return res.status(400).json({ error: 'Invalid role for mobile application login.' });
       }
+      if (user.is_active === false) {
+        return res.status(403).json({ error: 'Your account has been deactivated by your administrator.' });
+      }
 
       // Update status to online in company database
       await db.query('UPDATE users SET status = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2', ['online', user.id]);
@@ -183,18 +287,33 @@ exports.login = async (req, res) => {
         }
       }
 
-      // Generate token with companyRegNum (non-expiring for permanent login)
-      const token = jwt.sign(
-        { id: user.id, name: user.name, email: user.email, role: user.role, companyRegNum },
-        JWT_SECRET,
-        { expiresIn: '3650d' }
-      );
+      // Register/update device for telecaller
+      let deviceId = null;
+      if (deviceUid) {
+        try {
+          deviceId = await upsertDevice({ userId: user.id, deviceUid, platform, deviceName, appVersion });
+        } catch (devErr) {
+          console.error('Device upsert error:', devErr);
+        }
+      }
+
+      // Generate short-lived access token + long-lived rotating refresh token
+      const token = signAccessToken({ id: user.id, name: user.name, email: user.email, role: user.role, companyRegNum, deviceId });
+      const { rawToken: refreshToken } = await createRefreshTokenRecord({
+        userId: user.id,
+        companyRegNum,
+        role: user.role,
+        deviceId
+      });
 
       // Save token to database for single device session verification
       await db.query('UPDATE users SET current_token = $1 WHERE id = $2', [token, user.id]);
 
       return res.json({
         token,
+        refreshToken,
+        expiresIn: ACCESS_TOKEN_SECONDS,
+        deviceId,
         user: {
           id: user.id,
           name: user.name,
@@ -224,14 +343,19 @@ exports.login = async (req, res) => {
         return res.status(400).json({ error: 'Invalid email or password.' });
       }
 
-      const token = jwt.sign(
-        { id: user.id, name: user.name, email: user.email, role: 'admin', companyRegNum: null },
-        JWT_SECRET,
-        { expiresIn: '3650d' }
-      );
+      const token = signAccessToken({ id: user.id, name: user.name, email: user.email, role: 'admin', companyRegNum: null });
+      const { rawToken: refreshToken } = await createRefreshTokenRecord({
+        userId: user.id,
+        companyRegNum: null,
+        role: 'admin',
+        deviceId: null
+      });
+      setRefreshCookie(res, req, refreshToken);
 
       return res.json({
         token,
+        ...(clientType !== 'web' ? { refreshToken } : {}),
+        expiresIn: ACCESS_TOKEN_SECONDS,
         user: {
           id: user.id,
           name: user.name,
@@ -280,15 +404,26 @@ exports.login = async (req, res) => {
       }
     }
 
-    // Generate token with companyRegNum (non-expiring for permanent login)
-    const token = jwt.sign(
-      { id: 1, name: company.name + ' Admin', email: company.admin_email, role: 'admin', companyRegNum: company.reg_num },
-      JWT_SECRET,
-      { expiresIn: '3650d' }
-    );
+    // Generate short-lived access token + rotating refresh token
+    const token = signAccessToken({
+      id: 1,
+      name: company.name + ' Admin',
+      email: company.admin_email,
+      role: 'admin',
+      companyRegNum: company.reg_num
+    });
+    const { rawToken: refreshToken } = await createRefreshTokenRecord({
+      userId: 1,
+      companyRegNum: company.reg_num,
+      role: 'admin',
+      deviceId: null
+    });
+    setRefreshCookie(res, req, refreshToken);
 
     return res.json({
       token,
+      ...(clientType !== 'web' ? { refreshToken } : {}),
+      expiresIn: ACCESS_TOKEN_SECONDS,
       user: {
         id: 1,
         name: company.name + ' Admin',
@@ -771,7 +906,10 @@ exports.deleteUser = async (req, res) => {
       [id]
     );
 
-    // 6. Finally delete the user (Note: Deletion is free and does NOT increment company's edit_count)
+    // 6. Revoke any refresh tokens for this deleted telecaller
+    await revokeUserRefreshTokens({ userId: parseInt(id, 10), companyRegNum: req.user.companyRegNum, role: 'telecaller' });
+
+    // 7. Finally delete the user (Note: Deletion is free and does NOT increment company's edit_count)
     await db.query('DELETE FROM users WHERE id = $1', [id]);
 
     res.json({
@@ -1963,7 +2101,10 @@ exports.resetPassword = async (req, res) => {
     const passwordHash = await bcrypt.hash(newPassword, salt);
 
     if (email === 'tellecaller111@eazzio.com') {
-      await db.queryMain('UPDATE users SET password_hash = $1, plain_password = $2 WHERE email = $3', [passwordHash, newPassword, email]);
+      const superRes = await db.queryMain('UPDATE users SET password_hash = $1, plain_password = $2 WHERE email = $3 RETURNING id', [passwordHash, newPassword, email]);
+      if (superRes.rows.length > 0) {
+        await revokeUserRefreshTokens({ userId: superRes.rows[0].id, companyRegNum: null, role: 'admin' });
+      }
     } else {
       // Company Admin
       // Update master database companies table
@@ -1976,6 +2117,7 @@ exports.resetPassword = async (req, res) => {
         await db.dbStorage.run({ companyRegNum: regNum }, async () => {
           await db.query("UPDATE users SET password_hash = $1, plain_password = $2 WHERE role = 'admin'", [passwordHash, newPassword]);
         });
+        await revokeUserRefreshTokens({ userId: 1, companyRegNum: regNum, role: 'admin' });
       }
     }
 
@@ -2119,6 +2261,8 @@ exports.changePassword = async (req, res) => {
       );
     });
 
+    await revokeUserRefreshTokens({ userId, companyRegNum: companyRegNum || null, role: req.user.role });
+
     res.json({ message: 'Password changed successfully.' });
   } catch (error) {
     console.error('Change password error:', error);
@@ -2134,17 +2278,34 @@ exports.getCompanySettings = async (req, res) => {
 
   try {
     const compRes = await db.queryMain(
-      'SELECT work_time_limit_hours, talk_time_limit_hours, proxy_limit_minutes FROM companies WHERE reg_num = $1',
+      `SELECT work_time_limit_hours, talk_time_limit_hours, proxy_limit_minutes,
+              timezone, shift_start_time, shift_end_time, allowed_work_apps,
+              target_calling_efficiency, target_talk_time_utilisation, target_conversion
+       FROM companies WHERE reg_num = $1`,
       [regNum]
     );
     if (compRes.rows.length === 0) {
       return res.status(404).json({ error: 'Company not found.' });
     }
     const company = compRes.rows[0];
+    let allowedWorkApps = ['com.google.android.dialer', 'com.android.dialer', 'com.samsung.android.dialer', 'com.whatsapp.w4b'];
+    try {
+      if (company.allowed_work_apps) {
+        allowedWorkApps = JSON.parse(company.allowed_work_apps);
+      }
+    } catch (_) {}
+
     res.json({
-      workTimeLimitHours: company.work_time_limit_hours !== undefined && company.work_time_limit_hours !== null ? company.work_time_limit_hours : 8,
-      talkTimeLimitHours: company.talk_time_limit_hours !== undefined && company.talk_time_limit_hours !== null ? company.talk_time_limit_hours : 4,
-      proxyLimitMinutes: company.proxy_limit_minutes !== undefined && company.proxy_limit_minutes !== null ? company.proxy_limit_minutes : 10
+      workTimeLimitHours: company.work_time_limit_hours ?? 8,
+      talkTimeLimitHours: company.talk_time_limit_hours ?? 4,
+      proxyLimitMinutes: company.proxy_limit_minutes ?? 10,
+      timezone: company.timezone || 'Asia/Kolkata',
+      shiftStartTime: company.shift_start_time || '09:30',
+      shiftEndTime: company.shift_end_time || '18:30',
+      allowedWorkApps,
+      targetCallingEfficiency: company.target_calling_efficiency ?? 50,
+      targetTalkTimeUtilisation: company.target_talk_time_utilisation ?? 40,
+      targetConversion: company.target_conversion ?? 15
     });
   } catch (error) {
     console.error('Get company settings error:', error);
@@ -2154,21 +2315,52 @@ exports.getCompanySettings = async (req, res) => {
 
 exports.updateCompanySettings = async (req, res) => {
   const regNum = req.user.companyRegNum;
-  const { workTimeLimitHours, talkTimeLimitHours, proxyLimitMinutes } = req.body;
+  const {
+    workTimeLimitHours,
+    talkTimeLimitHours,
+    proxyLimitMinutes,
+    timezone,
+    shiftStartTime,
+    shiftEndTime,
+    allowedWorkApps,
+    targetCallingEfficiency,
+    targetTalkTimeUtilisation,
+    targetConversion
+  } = req.body;
 
   if (!regNum) {
     return res.status(403).json({ error: 'Access forbidden. Not associated with a company.' });
   }
 
   try {
+    const appsJson = Array.isArray(allowedWorkApps)
+      ? JSON.stringify(allowedWorkApps.map((s) => String(s).trim()).filter(Boolean))
+      : undefined;
+
     await db.queryMain(
       `UPDATE companies 
-       SET work_time_limit_hours = $1, talk_time_limit_hours = $2, proxy_limit_minutes = $3 
-       WHERE reg_num = $4`,
+       SET work_time_limit_hours = $1,
+           talk_time_limit_hours = $2,
+           proxy_limit_minutes = $3,
+           timezone = COALESCE($4, timezone),
+           shift_start_time = COALESCE($5, shift_start_time),
+           shift_end_time = COALESCE($6, shift_end_time),
+           allowed_work_apps = COALESCE($7, allowed_work_apps),
+           target_calling_efficiency = COALESCE($8, target_calling_efficiency),
+           target_talk_time_utilisation = COALESCE($9, target_talk_time_utilisation),
+           target_conversion = COALESCE($10, target_conversion)
+       WHERE reg_num = $11`,
       [
-        parseInt(workTimeLimitHours !== undefined && workTimeLimitHours !== null ? workTimeLimitHours : 8),
-        parseInt(talkTimeLimitHours !== undefined && talkTimeLimitHours !== null ? talkTimeLimitHours : 4),
-        parseInt(proxyLimitMinutes !== undefined && proxyLimitMinutes !== null ? proxyLimitMinutes : 10),
+        parseInt(workTimeLimitHours ?? 8, 10),
+        parseInt(talkTimeLimitHours ?? 4, 10),
+        parseInt(proxyLimitMinutes ?? 10, 10),
+        timezone || null,
+        shiftStartTime || null,
+        shiftEndTime || null,
+        appsJson || null,
+        targetCallingEfficiency !== undefined ? parseInt(targetCallingEfficiency, 10) : null,
+        targetTalkTimeUtilisation !== undefined ? parseInt(targetTalkTimeUtilisation, 10) : null,
+        targetConversion !== undefined ? parseInt(targetConversion, 10) : null,
         regNum
       ]
     );
@@ -2210,5 +2402,240 @@ exports.incrementWhatsappCount = async (req, res) => {
   } catch (error) {
     console.error('Increment WhatsApp count error:', error);
     res.status(500).json({ error: 'Server error incrementing WhatsApp count.' });
+  }
+};
+
+// Rotate refresh token and issue a fresh short-lived access token
+exports.refreshToken = async (req, res) => {
+  const cookies = parseCookies(req);
+  const cookieToken = cookies[REFRESH_COOKIE_NAME];
+  const rawToken = (req.body && req.body.refreshToken) || cookieToken;
+  const usedCookie = Boolean(!req.body?.refreshToken && cookieToken);
+  const isWebClient = req.body?.clientType === 'web' || usedCookie;
+
+  if (!rawToken) {
+    return res.status(401).json({ error: 'missing_refresh_token', message: 'Refresh token is required.' });
+  }
+
+  try {
+    const tokenHash = hashToken(rawToken);
+    const tokenRes = await db.queryMain('SELECT * FROM refresh_tokens WHERE token_hash = $1', [tokenHash]);
+    if (tokenRes.rows.length === 0) {
+      if (usedCookie) clearRefreshCookie(res, req);
+      return res.status(401).json({ error: 'invalid_refresh_token', message: 'Invalid refresh token.' });
+    }
+
+    const record = tokenRes.rows[0];
+
+    // Reuse detection: if already revoked, revoke all tokens for this user and reject
+    if (record.revoked_at) {
+      await revokeUserRefreshTokens({
+        userId: record.user_id,
+        companyRegNum: record.company_reg_num,
+        role: record.role
+      });
+      if (usedCookie) clearRefreshCookie(res, req);
+      return res.status(401).json({ error: 'refresh_token_revoked', message: 'Session has been revoked.' });
+    }
+
+    const expiresAt = db.parseSafeDate(record.expires_at);
+    if (!expiresAt || expiresAt < new Date()) {
+      await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1', [record.id]);
+      if (usedCookie) clearRefreshCookie(res, req);
+      return res.status(401).json({ error: 'refresh_token_expired', message: 'Refresh token expired. Please log in again.' });
+    }
+
+    let userPayload = null;
+
+    if (record.company_reg_num) {
+      const compRes = await db.queryMain('SELECT * FROM companies WHERE reg_num = $1', [record.company_reg_num]);
+      if (compRes.rows.length === 0) {
+        return res.status(401).json({ error: 'company_not_found', message: 'Company no longer exists.' });
+      }
+      const company = compRes.rows[0];
+
+      // Ensure tenant schema is available
+      await db.ensureCompanySchema(
+        company.reg_num,
+        company.name,
+        company.admin_email,
+        company.admin_password_hash,
+        company.admin_plain_password
+      );
+
+      if (company.subscription_end) {
+        const expiry = db.parseSafeDate(company.subscription_end);
+        if (expiry && expiry < new Date()) {
+          return res.status(403).json({
+            error: 'subscription_expired',
+            message: 'Your company subscription has expired.'
+          });
+        }
+      }
+
+      if (record.role === 'telecaller') {
+        let userRow = null;
+        let deviceRevoked = false;
+        await db.dbStorage.run({ companyRegNum: company.reg_num }, async () => {
+          const uRes = await db.query('SELECT id, name, email, role, status, is_active FROM users WHERE id = $1', [record.user_id]);
+          if (uRes.rows.length > 0) userRow = uRes.rows[0];
+          if (record.device_id) {
+            const dRes = await db.query('SELECT revoked_at FROM devices WHERE id = $1 AND user_id = $2', [record.device_id, record.user_id]);
+            if (dRes.rows.length > 0 && dRes.rows[0].revoked_at) {
+              deviceRevoked = true;
+            }
+          }
+        });
+
+        if (!userRow || userRow.is_active === false || deviceRevoked) {
+          await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1', [record.id]);
+          return res.status(401).json({
+            error: deviceRevoked ? 'device_revoked' : 'user_deactivated',
+            message: deviceRevoked ? 'Device revoked by administrator.' : 'Account deactivated.'
+          });
+        }
+
+        userPayload = {
+          id: userRow.id,
+          name: userRow.name,
+          email: userRow.email,
+          role: userRow.role,
+          companyRegNum: company.reg_num,
+          deviceId: record.device_id || null
+        };
+      } else {
+        // Company admin
+        userPayload = {
+          id: 1,
+          name: company.name + ' Admin',
+          email: company.admin_email,
+          role: 'admin',
+          companyRegNum: company.reg_num
+        };
+      }
+    } else {
+      // Superadmin
+      const uRes = await db.queryMain('SELECT id, name, email, role FROM users WHERE id = $1', [record.user_id]);
+      if (uRes.rows.length === 0) {
+        return res.status(401).json({ error: 'user_not_found', message: 'User not found.' });
+      }
+      const u = uRes.rows[0];
+      userPayload = {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        role: 'admin',
+        companyRegNum: null
+      };
+    }
+
+    // Rotate refresh token
+    const { id: newTokenId, rawToken: newRefreshToken } = await createRefreshTokenRecord({
+      userId: record.user_id,
+      companyRegNum: record.company_reg_num,
+      role: record.role,
+      deviceId: record.device_id
+    });
+
+    await db.queryMain(
+      'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by_id = $1 WHERE id = $2',
+      [newTokenId, record.id]
+    );
+
+    const newAccessToken = signAccessToken(userPayload);
+
+    if (record.role === 'telecaller' && record.company_reg_num) {
+      await db.dbStorage.run({ companyRegNum: record.company_reg_num }, async () => {
+        await db.query('UPDATE users SET current_token = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2', [newAccessToken, record.user_id]);
+        if (record.device_id) {
+          await db.query('UPDATE devices SET last_sync_at = CURRENT_TIMESTAMP WHERE id = $1', [record.device_id]);
+        }
+      });
+    }
+
+    if (isWebClient) {
+      setRefreshCookie(res, req, newRefreshToken);
+    }
+
+    return res.json({
+      token: newAccessToken,
+      ...(isWebClient ? {} : { refreshToken: newRefreshToken }),
+      expiresIn: ACCESS_TOKEN_SECONDS,
+      user: userPayload
+    });
+  } catch (error) {
+    console.error('Refresh token error:', error);
+    return res.status(500).json({ error: 'Server error refreshing token.' });
+  }
+};
+
+// Logout: revoke refresh token, clear cookie, and mark telecaller offline
+exports.logout = async (req, res) => {
+  try {
+    const cookies = parseCookies(req);
+    const rawToken = (req.body && req.body.refreshToken) || cookies[REFRESH_COOKIE_NAME];
+
+    if (rawToken) {
+      const tokenHash = hashToken(rawToken);
+      const tokenRes = await db.queryMain('SELECT user_id, company_reg_num, role FROM refresh_tokens WHERE token_hash = $1', [tokenHash]);
+      await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE token_hash = $1 AND revoked_at IS NULL', [tokenHash]);
+
+      if (tokenRes.rows.length > 0 && tokenRes.rows[0].role === 'telecaller' && tokenRes.rows[0].company_reg_num) {
+        const { user_id, company_reg_num } = tokenRes.rows[0];
+        await db.dbStorage.run({ companyRegNum: company_reg_num }, async () => {
+          await db.query("UPDATE users SET status = 'offline', current_token = NULL WHERE id = $1", [user_id]);
+        });
+      }
+    } else if (req.user && req.user.role === 'telecaller' && req.user.companyRegNum) {
+      await db.query("UPDATE users SET status = 'offline', current_token = NULL WHERE id = $1", [req.user.id]);
+      await revokeUserRefreshTokens({ userId: req.user.id, companyRegNum: req.user.companyRegNum, role: 'telecaller' });
+    }
+
+    clearRefreshCookie(res, req);
+    return res.json({ success: true, message: 'Logged out successfully.' });
+  } catch (error) {
+    console.error('Logout error:', error);
+    return res.status(500).json({ error: 'Server error during logout.' });
+  }
+};
+
+// Admin: revoke a telecaller's device or all sessions for a telecaller
+exports.revokeDevice = async (req, res) => {
+  const { deviceId, userId } = req.body;
+  const companyRegNum = req.user.companyRegNum;
+
+  if (!deviceId && !userId) {
+    return res.status(400).json({ error: 'deviceId or userId is required.' });
+  }
+
+  try {
+    let targetUserId = userId ? parseInt(userId, 10) : null;
+
+    if (deviceId) {
+      const devRes = await db.query(
+        'UPDATE devices SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING user_id',
+        [deviceId]
+      );
+      if (devRes.rows.length > 0) {
+        targetUserId = devRes.rows[0].user_id;
+      }
+      await db.queryMain(
+        'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE device_id = $1 AND company_reg_num = $2 AND revoked_at IS NULL',
+        [deviceId, companyRegNum]
+      );
+    }
+
+    if (targetUserId) {
+      await db.query("UPDATE users SET current_token = NULL, status = 'offline' WHERE id = $1", [targetUserId]);
+      if (!deviceId) {
+        await db.query('UPDATE devices SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1', [targetUserId]);
+        await revokeUserRefreshTokens({ userId: targetUserId, companyRegNum, role: 'telecaller' });
+      }
+    }
+
+    return res.json({ success: true, message: 'Device/session revoked successfully.' });
+  } catch (error) {
+    console.error('Revoke device error:', error);
+    return res.status(500).json({ error: 'Server error revoking device.' });
   }
 };

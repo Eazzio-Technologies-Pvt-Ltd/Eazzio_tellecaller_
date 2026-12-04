@@ -36,13 +36,28 @@ module.exports = (roles = []) => {
       }
       */
 
-      // Single active session check for telecallers
+      // Single active session, active status & device revocation check for telecallers
       if (req.user.role === 'telecaller') {
-        const userCheck = await db.query('SELECT current_token FROM users WHERE id = $1', [req.user.id]);
-        if (userCheck.rows.length > 0) {
-          const currentToken = userCheck.rows[0].current_token;
-          if (currentToken && currentToken !== token) {
-            return res.status(401).json({ error: 'multiple_logins', message: 'You have logged in on another device.' });
+        const userCheck = await db.query('SELECT current_token, is_active FROM users WHERE id = $1', [req.user.id]);
+        if (userCheck.rows.length === 0) {
+          return res.status(401).json({ error: 'user_not_found', message: 'Account no longer exists.' });
+        }
+        const userRow = userCheck.rows[0];
+        if (userRow.is_active === false) {
+          return res.status(401).json({ error: 'user_deactivated', message: 'Your account has been deactivated.' });
+        }
+        const currentToken = userRow.current_token;
+        if (currentToken && currentToken !== token) {
+          return res.status(401).json({ error: 'multiple_logins', message: 'You have logged in on another device.' });
+        }
+        if (req.user.deviceId) {
+          try {
+            const devCheck = await db.query('SELECT revoked_at FROM devices WHERE id = $1 AND user_id = $2', [req.user.deviceId, req.user.id]);
+            if (devCheck.rows.length > 0 && devCheck.rows[0].revoked_at) {
+              return res.status(401).json({ error: 'device_revoked', message: 'This device has been revoked by your administrator.' });
+            }
+          } catch (devErr) {
+            // devices table may not exist yet during rolling upgrade
           }
         }
       }

@@ -15,7 +15,8 @@ import {
   LifeBuoy,
   Headphones,
   Shuffle,
-  Settings
+  Settings,
+  TrendingUp
 } from 'lucide-react';
 
 import Logo from './Logo';
@@ -51,6 +52,8 @@ const Sidebar = ({ activeTab, setActiveTab, user, onLogout, theme, toggleTheme, 
         { id: 'contacts',    label: 'Contacts',        icon: Contact2 },
         { id: 'follow-up-transfers', label: 'Lead Transfers', icon: Shuffle },
         { id: 'call-logs',   label: 'Call Logs',       icon: History },
+        { id: 'performance', label: 'Performance',     icon: TrendingUp },
+        { id: 'salary-payroll', label: 'Salary & Payroll', icon: IndianRupee },
         { id: 'help-desk',   label: 'Help Desk',       icon: LifeBuoy },
         { id: 'settings',    label: 'Settings',        icon: Settings },
       ];

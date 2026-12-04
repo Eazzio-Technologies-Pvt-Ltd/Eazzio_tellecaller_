@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
@@ -11,34 +14,77 @@ import 'package:eazzio_telecaller/services/telemetry_service.dart';
 
 class ApiService {
   static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+  static const String _kAccessTokenKey = 'eazzio_access_token';
+  static const String _kRefreshTokenKey = 'eazzio_refresh_token';
+  static const String _kDeviceUidKey = 'eazzio_device_uid';
+
   static String _baseUrl = dotenv.env['BASE_URL'] ?? "https://eazzio-tellecaller.onrender.com";
   static String? _token;
+  static String? _refreshToken;
+  static String? _deviceUid;
   static String? _lastStatus;
+  static Completer<bool>? _refreshCompleter;
 
   static String get baseUrl => _baseUrl;
 
-  // Initialize service settings
+  static String _generateDeviceUid() {
+    final rng = Random.secure();
+    final bytes = List<int>.generate(16, (_) => rng.nextInt(256));
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  static Future<String> getOrCreateDeviceUid() async {
+    if (_deviceUid != null && _deviceUid!.isNotEmpty) return _deviceUid!;
+    _deviceUid = await _secureStorage.read(key: _kDeviceUidKey);
+    if (_deviceUid == null || _deviceUid!.isEmpty) {
+      _deviceUid = _generateDeviceUid();
+      await _secureStorage.write(key: _kDeviceUidKey, value: _deviceUid);
+    }
+    return _deviceUid!;
+  }
+
+  // Initialize service settings from secure storage before UI renders
   static Future<void> init() async {
-    // Read BASE_URL from .env (loaded in main.dart), fall back to hardcoded default
     _baseUrl = dotenv.env['BASE_URL'] ?? _baseUrl;
+    _token = await _secureStorage.read(key: _kAccessTokenKey);
+    _refreshToken = await _secureStorage.read(key: _kRefreshTokenKey);
+    _deviceUid = await _secureStorage.read(key: _kDeviceUidKey);
+
+    // One-time migration from legacy SharedPreferences auth_token if present
     final prefs = await SharedPreferences.getInstance();
-    _token = prefs.getString('auth_token');
+    if (_token == null) {
+      final legacyToken = prefs.getString('auth_token');
+      if (legacyToken != null && legacyToken.isNotEmpty) {
+        _token = legacyToken;
+        await _secureStorage.write(key: _kAccessTokenKey, value: legacyToken);
+        await prefs.remove('auth_token');
+      }
+    }
     print('[ApiService] Using server: $_baseUrl');
   }
 
   static String? get token => _token;
-  static bool get isAuthenticated => _token != null;
+  static bool get isAuthenticated => _token != null || _refreshToken != null;
 
   static Future<String> getCompanyRegNum() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('company_reg_num') ?? '';
   }
 
-  // Clear only the local session (token + prefs) without hitting any API.
-  // Used on app open to enforce fresh login every session.
-  static Future<void> clearSessionOnly() async {
+  static Future<void> _clearTokens() async {
     _token = null;
+    _refreshToken = null;
     _lastStatus = null;
+    await _secureStorage.delete(key: _kAccessTokenKey);
+    await _secureStorage.delete(key: _kRefreshTokenKey);
+  }
+
+  // Clear local session (secure storage + prefs)
+  static Future<void> clearSessionOnly() async {
+    await _clearTokens();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await prefs.remove('user_name');
@@ -50,23 +96,162 @@ class ApiService {
     await prefs.remove('backgrounded_at_ms');
   }
 
-  // Force Logout session on session expiry or multi-device login
+  // Force Logout session only when refresh token is rejected / revoked / deactivated
   static Future<void> forceLogout() async {
-    _token = null;
-    _lastStatus = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('auth_token');
-    await prefs.remove('user_name');
-    await prefs.remove('user_email');
-    await prefs.remove('user_role');
-
+    await clearSessionOnly();
     await TelemetryService().resetSession();
-    
-    // Redirect to login screen
+
     navigatorKey.currentState?.pushAndRemoveUntil(
       MaterialPageRoute(builder: (context) => const LoginScreen()),
       (route) => false,
     );
+  }
+
+  /// Single-flight refresh lock: queues concurrent 401s so only one refresh runs.
+  /// Returns true if a new access token was obtained, false if offline/error or rejected.
+  /// Only calls forceLogout() when the server explicitly rejects the refresh token (401/403).
+  static Future<bool> refreshAccessToken() async {
+    if (_refreshCompleter != null) {
+      return _refreshCompleter!.future;
+    }
+
+    final completer = Completer<bool>();
+    _refreshCompleter = completer;
+
+    try {
+      final rt = _refreshToken ?? await _secureStorage.read(key: _kRefreshTokenKey);
+      if (rt == null || rt.isEmpty) {
+        // Legacy session without refresh token: cannot refresh
+        await forceLogout();
+        completer.complete(false);
+        return false;
+      }
+
+      final response = await http.post(
+        Uri.parse('$_baseUrl/api/auth/refresh'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'refreshToken': rt, 'clientType': 'mobile'}),
+      ).timeout(const Duration(seconds: 20));
+
+      if (response.statusCode == 200) {
+        final Map<String, dynamic> data = jsonDecode(response.body);
+        final newToken = data['token'] as String?;
+        final newRefresh = data['refreshToken'] as String?;
+        if (newToken != null && newToken.isNotEmpty) {
+          _token = newToken;
+          await _secureStorage.write(key: _kAccessTokenKey, value: newToken);
+          if (newRefresh != null && newRefresh.isNotEmpty) {
+            _refreshToken = newRefresh;
+            await _secureStorage.write(key: _kRefreshTokenKey, value: newRefresh);
+          }
+          completer.complete(true);
+          return true;
+        }
+      }
+
+      if (response.statusCode == 401) {
+        // Refresh token rejected, expired, revoked, or user deactivated
+        await forceLogout();
+        completer.complete(false);
+        return false;
+      }
+
+      // 403 (e.g. subscription_expired) or 5xx: do NOT log the user out
+      completer.complete(false);
+      return false;
+    } catch (e) {
+      // Offline / timeout / network error: NEVER log the user out
+      print('[ApiService] Token refresh skipped (network/offline): $e');
+      completer.complete(false);
+      return false;
+    } finally {
+      _refreshCompleter = null;
+    }
+  }
+
+  static Future<http.Response> _sendWithAuth(
+    Future<http.Response> Function(String token) requestFn,
+  ) async {
+    if (_token == null && _refreshToken != null) {
+      await refreshAccessToken();
+    }
+    var response = await requestFn(_token ?? '');
+    if (response.statusCode == 401) {
+      final refreshed = await refreshAccessToken();
+      if (refreshed && _token != null) {
+        response = await requestFn(_token!);
+      }
+    }
+    return response;
+  }
+
+  static Future<http.Response> _getWithAuth(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return _sendWithAuth((tok) => http.get(
+          uri,
+          headers: {'Authorization': 'Bearer $tok'},
+        ).timeout(timeout));
+  }
+
+  static Future<http.Response> _postWithAuth(
+    Uri uri, {
+    Object? body,
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return _sendWithAuth((tok) => http.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $tok',
+          },
+          body: body,
+        ).timeout(timeout));
+  }
+
+  static Future<http.Response> _putWithAuth(
+    Uri uri, {
+    Object? body,
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return _sendWithAuth((tok) => http.put(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $tok',
+          },
+          body: body,
+        ).timeout(timeout));
+  }
+
+  static Future<http.Response> _deleteWithAuth(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 60),
+  }) {
+    return _sendWithAuth((tok) => http.delete(
+          uri,
+          headers: {'Authorization': 'Bearer $tok'},
+        ).timeout(timeout));
+  }
+
+  static Future<http.StreamedResponse> _sendMultipartWithAuth(
+    Future<http.MultipartRequest> Function(String token) buildRequest, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (_token == null && _refreshToken != null) {
+      await refreshAccessToken();
+    }
+    var req = await buildRequest(_token ?? '');
+    var res = await req.send().timeout(timeout);
+    if (res.statusCode == 401) {
+      final refreshed = await refreshAccessToken();
+      if (refreshed && _token != null) {
+        req = await buildRequest(_token!);
+        res = await req.send().timeout(timeout);
+      }
+    }
+    return res;
   }
 
   // User Auth - Login
@@ -76,9 +261,13 @@ class ApiService {
     String? companyRegNum,
   }) async {
     try {
-      final bodyMap = {
+      final deviceUid = await getOrCreateDeviceUid();
+      final bodyMap = <String, dynamic>{
         'email': email,
         'password': password ?? '',
+        'deviceUid': deviceUid,
+        'platform': Platform.isAndroid ? 'android' : (Platform.isIOS ? 'ios' : 'other'),
+        'clientType': 'mobile',
       };
       if (companyRegNum != null && companyRegNum.isNotEmpty) {
         bodyMap['companyRegNum'] = companyRegNum;
@@ -93,9 +282,18 @@ class ApiService {
 
       if (response.statusCode == 200) {
         _token = data['token'];
+        _refreshToken = data['refreshToken'];
         _lastStatus = 'online';
+
+        if (_token != null) {
+          await _secureStorage.write(key: _kAccessTokenKey, value: _token!);
+        }
+        if (_refreshToken != null) {
+          await _secureStorage.write(key: _kRefreshTokenKey, value: _refreshToken!);
+        }
+
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('auth_token', _token!);
+        await prefs.remove('auth_token');
         await prefs.setString('user_name', data['user']['name'] ?? '');
         await prefs.setString('user_email', data['user']['email'] ?? '');
         await prefs.setString('user_role', data['user']['role'] ?? '');
@@ -115,22 +313,29 @@ class ApiService {
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     final role = prefs.getString('user_role') ?? 'telecaller';
+    final rt = _refreshToken ?? await _secureStorage.read(key: _kRefreshTokenKey);
+
+    try {
+      await http.post(
+        Uri.parse('$_baseUrl/api/auth/logout'),
+        headers: {
+          'Content-Type': 'application/json',
+          if (_token != null) 'Authorization': 'Bearer $_token',
+        },
+        body: jsonEncode({if (rt != null) 'refreshToken': rt}),
+      ).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Offline logout still clears local session
+    }
+
     if (role == 'telecaller') {
       await TelemetryService().resetSession();
     } else {
-      if (isAuthenticated) {
+      if (_token != null) {
         await updateStatus('offline');
       }
     }
-    _token = null;
-    _lastStatus = null;
-    await prefs.remove('auth_token');
-    await prefs.remove('user_name');
-    await prefs.remove('user_email');
-    await prefs.remove('user_role');
-    await prefs.remove('company_reg_num');
-    await prefs.setBool('explicit_logout', true);
-    await prefs.remove('backgrounded_at_ms');
+    await clearSessionOnly();
   }
 
   // Update caller status on server
@@ -141,21 +346,14 @@ class ApiService {
     }
     try {
       _lastStatus = status;
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/auth/status'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({'status': status}),
-      ).timeout(const Duration(seconds: 60));
-      
+      );
+
       if (response.statusCode == 200) {
         return true;
       } else {
-        if (response.statusCode == 401) {
-          await forceLogout();
-        }
         _lastStatus = null;
         return false;
       }
@@ -173,26 +371,19 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final response = await http.put(
+      final response = await _putWithAuth(
         Uri.parse('$_baseUrl/api/auth/change-password'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'currentPassword': currentPassword,
           'newPassword': newPassword,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
 
       final Map<String, dynamic> data = jsonDecode(response.body);
 
       if (response.statusCode == 200) {
         return {'success': true, 'message': data['message'] ?? 'Password updated successfully'};
       } else {
-        if (response.statusCode == 401) {
-          await forceLogout();
-        }
         return {'success': false, 'error': data['error'] ?? 'Failed to change password'};
       }
     } catch (e) {
@@ -204,16 +395,11 @@ class ApiService {
   static Future<List<dynamic>> fetchAllottedContacts() async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/contacts/allotted'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching contacts: $e');
@@ -234,48 +420,41 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return false;
     try {
-      var request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$_baseUrl/api/call-logs'),
-      );
-
-      // Headers
-      request.headers['Authorization'] = 'Bearer $_token';
-
-      // Fields
-      request.fields['contactId'] = contactId.toString();
-      request.fields['callStatus'] = callStatus;
-      request.fields['duration'] = duration.toString();
-      request.fields['feedback'] = feedback;
-      if (followUpDate != null) {
-        request.fields['followUpDate'] = followUpDate;
-      }
-      if (calledAt != null) {
-        request.fields['calledAt'] = calledAt;
-      }
-      if (callingSource != null) {
-        request.fields['callingSource'] = callingSource;
-      }
-
-      // Attach file if present
-      if (recordingPath != null && recordingPath.isNotEmpty) {
-        File file = File(recordingPath);
-        if (await file.exists()) {
-          request.files.add(
-            await http.MultipartFile.fromPath(
-              'recording',
-              file.path,
-              contentType: MediaType('audio', 'm4a'), // standard m4a recording output
-            ),
-          );
+      var response = await _sendMultipartWithAuth((tok) async {
+        var request = http.MultipartRequest(
+          'POST',
+          Uri.parse('$_baseUrl/api/call-logs'),
+        );
+        request.headers['Authorization'] = 'Bearer $tok';
+        request.fields['contactId'] = contactId.toString();
+        request.fields['callStatus'] = callStatus;
+        request.fields['duration'] = duration.toString();
+        request.fields['feedback'] = feedback;
+        if (followUpDate != null) {
+          request.fields['followUpDate'] = followUpDate;
         }
-      }
-
-      var response = await request.send().timeout(const Duration(seconds: 15));
+        if (calledAt != null) {
+          request.fields['calledAt'] = calledAt;
+        }
+        if (callingSource != null) {
+          request.fields['callingSource'] = callingSource;
+        }
+        if (recordingPath != null && recordingPath.isNotEmpty) {
+          File file = File(recordingPath);
+          if (await file.exists()) {
+            request.files.add(
+              await http.MultipartFile.fromPath(
+                'recording',
+                file.path,
+                contentType: MediaType('audio', 'm4a'),
+              ),
+            );
+          }
+        }
+        return request;
+      });
       if (response.statusCode == 201) {
         return true;
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
       return false;
     } catch (e) {
@@ -293,26 +472,20 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return null;
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/call-logs/telemetry/sync'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'workingTime': workingTime,
           'idleTime': idleTime,
           'breakTime': breakTime,
           'callingTime': callingTime,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
         // Return serverValues map so caller can reconcile local counters
         return data['serverValues'] as Map<String, dynamic>?;
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
       return null;
     } catch (e) {
@@ -325,16 +498,11 @@ class ApiService {
   static Future<Map<String, dynamic>?> fetchTodayTelemetry() async {
     if (!isAuthenticated) return null;
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/call-logs/telemetry/today'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching today telemetry: $e');
@@ -346,19 +514,13 @@ class ApiService {
   static Future<bool> syncCallActivities(List<Map<String, dynamic>> activities) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/call-logs/activities'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({'activities': activities}),
-      ).timeout(const Duration(seconds: 60));
+      );
 
       if (response.statusCode == 200) {
         return true;
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
       return false;
     } catch (e) {
@@ -379,16 +541,9 @@ class ApiService {
       if (params.isNotEmpty) {
         urlStr += '?${params.join('&')}';
       }
-      final response = await http.get(
-        Uri.parse(urlStr),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      final response = await _getWithAuth(Uri.parse(urlStr));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching analytics: $e');
@@ -406,16 +561,9 @@ class ApiService {
       if (params.isNotEmpty) {
         urlStr += '?${params.join('&')}';
       }
-      final response = await http.get(
-        Uri.parse(urlStr),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      final response = await _getWithAuth(Uri.parse(urlStr));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching call logs: $e');
@@ -426,16 +574,11 @@ class ApiService {
   static Future<List<dynamic>> fetchCampaigns() async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/campaigns'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching campaigns: $e');
@@ -446,17 +589,13 @@ class ApiService {
   static Future<Map<String, dynamic>> createCampaign(String name, String description) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Unauthenticated'};
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/campaigns'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'name': name,
           'description': description,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 201) {
         return {'success': true, 'campaign': jsonDecode(response.body)};
       } else {
@@ -471,14 +610,10 @@ class ApiService {
   static Future<bool> updateCampaignStatus(int campaignId, String status) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.put(
+      final response = await _putWithAuth(
         Uri.parse('$_baseUrl/api/campaigns/$campaignId/status'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({'status': status}),
-      ).timeout(const Duration(seconds: 60));
+      );
       return response.statusCode == 200;
     } catch (e) {
       print('Error updating campaign status: $e');
@@ -489,12 +624,9 @@ class ApiService {
   static Future<bool> deleteCampaign(int campaignId) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.delete(
+      final response = await _deleteWithAuth(
         Uri.parse('$_baseUrl/api/campaigns/$campaignId'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       return response.statusCode == 200;
     } catch (e) {
       print('Error deleting campaign: $e');
@@ -505,19 +637,15 @@ class ApiService {
   static Future<Map<String, dynamic>> registerTelecaller(String name, String email, [String password = '']) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Unauthenticated'};
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/auth/register'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'name': name,
           'email': email,
           'password': password,
           'role': 'telecaller',
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 201) {
         return {'success': true};
       } else {
@@ -532,17 +660,13 @@ class ApiService {
   static Future<Map<String, dynamic>> editTelecaller(int id, String name, String email) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Unauthenticated'};
     try {
-      final response = await http.put(
+      final response = await _putWithAuth(
         Uri.parse('$_baseUrl/api/auth/telecallers/$id'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'name': name,
           'email': email,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return {'success': true};
       } else {
@@ -557,12 +681,9 @@ class ApiService {
   static Future<bool> deleteTelecaller(int telecallerId) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.delete(
+      final response = await _deleteWithAuth(
         Uri.parse('$_baseUrl/api/auth/$telecallerId'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       return response.statusCode == 200;
     } catch (e) {
       print('Error deleting telecaller: $e');
@@ -573,16 +694,11 @@ class ApiService {
   static Future<Map<String, dynamic>> fetchCompanyBilling() async {
     if (!isAuthenticated) return {};
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/auth/company-billing'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching company billing: $e');
@@ -642,16 +758,11 @@ class ApiService {
   static Future<List<dynamic>> fetchOverdueFollowUps() async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/contacts/overdue-follow-ups'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching overdue follow-ups: $e');
@@ -663,20 +774,14 @@ class ApiService {
   static Future<bool> reassignContact(int contactId, int? telecallerId) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.put(
+      final response = await _putWithAuth(
         Uri.parse('$_baseUrl/api/contacts/$contactId/assign'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'telecallerId': telecallerId,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return true;
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
       return false;
     } catch (e) {
@@ -689,21 +794,15 @@ class ApiService {
   static Future<bool> bulkTransferContacts(List<int> contactIds, int? telecallerId) async {
     if (!isAuthenticated) return false;
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/contacts/bulk-transfer'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'contactIds': contactIds,
           'telecallerId': telecallerId,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return true;
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
       return false;
     } catch (e) {
@@ -720,18 +819,14 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Unauthenticated'};
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/contacts/add-lead'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'campaignId': campaignId,
           'name': name,
           'phoneNumber': phoneNumber,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
       
       final Map<String, dynamic> data = jsonDecode(response.body);
       if (response.statusCode == 201) {
@@ -756,16 +851,9 @@ class ApiService {
       if (params.isNotEmpty) {
         urlStr += '?${params.join('&')}';
       }
-      final response = await http.get(
-        Uri.parse(urlStr),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      final response = await _getWithAuth(Uri.parse(urlStr));
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching contacts: $e');
@@ -777,16 +865,11 @@ class ApiService {
   static Future<List<dynamic>> fetchCallLogsForContact(int contactId) async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/call-logs?contactId=$contactId'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching call logs for contact: $e');
@@ -801,32 +884,27 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final request = http.MultipartRequest(
-        'PUT',
-        Uri.parse('$_baseUrl/api/auth/profile'),
-      );
-
-      // Headers
-      request.headers['Authorization'] = 'Bearer $_token';
-
-      // Fields
-      request.fields['name'] = name;
-
-      // Attach file if present
-      if (imagePath != null && imagePath.isNotEmpty) {
-        final file = File(imagePath);
-        if (await file.exists()) {
-          request.files.add(
-            await http.MultipartFile.fromPath(
-              'profile_photo',
-              file.path,
-              contentType: MediaType('image', 'jpeg'),
-            ),
-          );
+      final streamedResponse = await _sendMultipartWithAuth((tok) async {
+        final request = http.MultipartRequest(
+          'PUT',
+          Uri.parse('$_baseUrl/api/auth/profile'),
+        );
+        request.headers['Authorization'] = 'Bearer $tok';
+        request.fields['name'] = name;
+        if (imagePath != null && imagePath.isNotEmpty) {
+          final file = File(imagePath);
+          if (await file.exists()) {
+            request.files.add(
+              await http.MultipartFile.fromPath(
+                'profile_photo',
+                file.path,
+                contentType: MediaType('image', 'jpeg'),
+              ),
+            );
+          }
         }
-      }
-
-      final streamedResponse = await request.send().timeout(const Duration(seconds: 15));
+        return request;
+      });
       final response = await http.Response.fromStream(streamedResponse);
       final Map<String, dynamic> data = jsonDecode(response.body);
 
@@ -844,16 +922,11 @@ class ApiService {
   static Future<Map<String, dynamic>?> fetchMe() async {
     if (!isAuthenticated) return null;
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/auth/me'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching current user info: $e');
@@ -865,16 +938,11 @@ class ApiService {
   static Future<List<dynamic>> fetchColleagues() async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/auth/colleagues'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching colleagues: $e');
@@ -890,18 +958,14 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/contacts/transfer-request'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'contactId': contactId,
           'toUserId': toUserId,
           'reason': reason ?? '',
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
 
       final Map<String, dynamic> data = jsonDecode(response.body);
       if (response.statusCode == 201) {
@@ -918,16 +982,11 @@ class ApiService {
   static Future<List<dynamic>> fetchTransferRequests() async {
     if (!isAuthenticated) return [];
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/contacts/transfer-requests'),
-        headers: {
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching transfer requests: $e');
@@ -942,16 +1001,12 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final response = await http.put(
+      final response = await _putWithAuth(
         Uri.parse('$_baseUrl/api/contacts/transfer-requests/$transferId/respond'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
         body: jsonEncode({
           'status': status,
         }),
-      ).timeout(const Duration(seconds: 60));
+      );
 
       final Map<String, dynamic> data = jsonDecode(response.body);
       if (response.statusCode == 200) {
@@ -968,13 +1023,9 @@ class ApiService {
   static Future<Map<String, dynamic>> incrementWhatsappCount() async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final response = await http.post(
+      final response = await _postWithAuth(
         Uri.parse('$_baseUrl/api/auth/increment-whatsapp'),
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $_token',
-        },
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return {'success': true, 'message': 'WhatsApp count incremented'};
       }
@@ -1000,45 +1051,44 @@ class ApiService {
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
     try {
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$_baseUrl/api/direct-calls'),
-      );
-      request.headers['Authorization'] = 'Bearer $_token';
-      request.fields['phoneNumber'] = phoneNumber;
-      request.fields['callStatus'] = callStatus;
-      request.fields['callOutcome'] = callOutcome;
-      request.fields['duration'] = duration.toString();
-      if (customerName != null && customerName.isNotEmpty) {
-        request.fields['customerName'] = customerName;
-      }
-      if (feedback != null && feedback.isNotEmpty) {
-        request.fields['feedback'] = feedback;
-      }
-      if (followUpDate != null) {
-        request.fields['followUpDate'] = followUpDate;
-      }
-
-      if (recordingPath != null && recordingPath.isNotEmpty) {
-        final file = File(recordingPath);
-        if (await file.exists()) {
-          request.files.add(
-            await http.MultipartFile.fromPath(
-              'recording',
-              file.path,
-              contentType: MediaType('audio', 'm4a'),
-            ),
-          );
+      final streamed = await _sendMultipartWithAuth((tok) async {
+        final request = http.MultipartRequest(
+          'POST',
+          Uri.parse('$_baseUrl/api/direct-calls'),
+        );
+        request.headers['Authorization'] = 'Bearer $tok';
+        request.fields['phoneNumber'] = phoneNumber;
+        request.fields['callStatus'] = callStatus;
+        request.fields['callOutcome'] = callOutcome;
+        request.fields['duration'] = duration.toString();
+        if (customerName != null && customerName.isNotEmpty) {
+          request.fields['customerName'] = customerName;
         }
-      }
-
-      final streamed = await request.send().timeout(const Duration(seconds: 60));
+        if (feedback != null && feedback.isNotEmpty) {
+          request.fields['feedback'] = feedback;
+        }
+        if (followUpDate != null) {
+          request.fields['followUpDate'] = followUpDate;
+        }
+        if (recordingPath != null && recordingPath.isNotEmpty) {
+          final file = File(recordingPath);
+          if (await file.exists()) {
+            request.files.add(
+              await http.MultipartFile.fromPath(
+                'recording',
+                file.path,
+                contentType: MediaType('audio', 'm4a'),
+              ),
+            );
+          }
+        }
+        return request;
+      }, timeout: const Duration(seconds: 60));
       final responseBody = await streamed.stream.bytesToString();
       final Map<String, dynamic> data = jsonDecode(responseBody);
       if (streamed.statusCode == 201) {
         return {'success': true, 'data': data};
       } else {
-        if (streamed.statusCode == 401) await forceLogout();
         return {'success': false, 'error': data['error'] ?? 'Failed to save call log'};
       }
     } catch (e) {
@@ -1065,15 +1115,10 @@ class ApiService {
       if (callOutcome != null) params.add('callOutcome=$callOutcome');
       final urlStr = '$_baseUrl/api/direct-calls${params.isNotEmpty ? '?${params.join('&')}' : ''}';
 
-      final response = await http.get(
-        Uri.parse(urlStr),
-        headers: {'Authorization': 'Bearer $_token'},
-      ).timeout(const Duration(seconds: 60));
+      final response = await _getWithAuth(Uri.parse(urlStr));
 
       if (response.statusCode == 200) {
         return {'success': true, ...jsonDecode(response.body)};
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching direct call history: $e');
@@ -1085,19 +1130,151 @@ class ApiService {
   static Future<Map<String, dynamic>> fetchDirectCallStats() async {
     if (!isAuthenticated) return {};
     try {
-      final response = await http.get(
+      final response = await _getWithAuth(
         Uri.parse('$_baseUrl/api/direct-calls/stats/today'),
-        headers: {'Authorization': 'Bearer $_token'},
-      ).timeout(const Duration(seconds: 60));
+      );
       if (response.statusCode == 200) {
         return jsonDecode(response.body);
-      } else if (response.statusCode == 401) {
-        await forceLogout();
       }
     } catch (e) {
       print('Error fetching direct call stats: $e');
     }
     return {};
+  }
+
+  // ── Work Session, Batch Sync & Performance Dashboard APIs ──
+
+  static Future<List<String>> fetchLeadNumbers() async {
+    if (!isAuthenticated) return [];
+    try {
+      final response = await _getWithAuth(Uri.parse('$_baseUrl/api/sync/lead-numbers'));
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        final list = data['numbers'] as List<dynamic>? ?? [];
+        return list.map((e) => e.toString()).toList();
+      }
+    } catch (e) {
+      print('Error fetching lead numbers: $e');
+    }
+    return [];
+  }
+
+  static Future<Map<String, dynamic>?> fetchWorkSessionStatus() async {
+    if (!isAuthenticated) return null;
+    try {
+      final response = await _getWithAuth(Uri.parse('$_baseUrl/api/sync/work-session/status'));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error fetching work session status: $e');
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> punchIn() async {
+    if (!isAuthenticated) return null;
+    try {
+      final response = await _postWithAuth(Uri.parse('$_baseUrl/api/sync/punch-in'));
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error punching in: $e');
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> punchOut() async {
+    if (!isAuthenticated) return null;
+    try {
+      final response = await _postWithAuth(Uri.parse('$_baseUrl/api/sync/punch-out'));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error punching out: $e');
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> syncBatch(Map<String, dynamic> payload) async {
+    if (!isAuthenticated) return null;
+    try {
+      final response = await _postWithAuth(
+        Uri.parse('$_baseUrl/api/sync/batch'),
+        body: jsonEncode(payload),
+      );
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error syncing batch: $e');
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>?> fetchTelecallerPerformance({
+    String range = 'today',
+    String? from,
+    String? to,
+  }) async {
+    if (!isAuthenticated) return null;
+    try {
+      final params = <String>['range=$range'];
+      if (from != null) params.add('from=$from');
+      if (to != null) params.add('to=$to');
+      final response = await _getWithAuth(
+        Uri.parse('$_baseUrl/api/performance/telecaller?${params.join('&')}'),
+      );
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error fetching telecaller performance: $e');
+    }
+    return null;
+  }
+
+  static Future<Map<String, dynamic>> recordSale({
+    int? contactId,
+    double amount = 0,
+    String notes = '',
+  }) async {
+    if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
+    try {
+      final response = await _postWithAuth(
+        Uri.parse('$_baseUrl/api/performance/sales'),
+        body: jsonEncode({
+          'contactId': contactId,
+          'amount': amount,
+          'notes': notes,
+        }),
+      );
+      final data = jsonDecode(response.body);
+      if (response.statusCode == 201) {
+        return {'success': true, 'sale': data['sale']};
+      }
+      return {'success': false, 'error': data['error'] ?? 'Failed to record sale'};
+    } catch (e) {
+      return {'success': false, 'error': 'Connection error: $e'};
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchMySalaryAndTargets({String? month}) async {
+    if (!isAuthenticated) return null;
+    try {
+      final url = month != null && month.isNotEmpty
+          ? '$_baseUrl/api/salary/my?month=$month'
+          : '$_baseUrl/api/salary/my';
+      final response = await _getWithAuth(Uri.parse(url));
+      if (response.statusCode == 200) {
+        return jsonDecode(response.body) as Map<String, dynamic>;
+      }
+    } catch (e) {
+      print('Error fetching salary and targets: $e');
+    }
+    return null;
   }
 }
 

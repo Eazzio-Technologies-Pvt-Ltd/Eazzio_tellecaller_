@@ -21,13 +21,10 @@ class _SplashScreenState extends State<SplashScreen> {
 
   Future<void> _checkSession() async {
     final prefs = await SharedPreferences.getInstance();
-    final bool explicitLogout = prefs.getBool('explicit_logout') ?? true;
-    final int? bgAtMs = prefs.getInt('backgrounded_at_ms');
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-    final bool timedOutInBackground = bgAtMs != null && (nowMs - bgAtMs) >= 5 * 60 * 1000;
+    final bool explicitLogout = prefs.getBool('explicit_logout') ?? false;
+    await prefs.remove('backgrounded_at_ms');
 
-    if (ApiService.isAuthenticated && !explicitLogout && !timedOutInBackground) {
-      await prefs.remove('backgrounded_at_ms');
+    if (ApiService.isAuthenticated && !explicitLogout) {
       final role = prefs.getString('user_role') ?? 'telecaller';
       if (mounted) {
         Navigator.pushReplacement(

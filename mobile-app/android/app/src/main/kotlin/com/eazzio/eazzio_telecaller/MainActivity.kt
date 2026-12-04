@@ -322,6 +322,120 @@ class MainActivity: FlutterActivity() {
                 } catch (e: Exception) {
                     result.error("SERVICE_START_ERROR", e.message, null)
                 }
+            } else if (call.method == "checkUsageStatsPermission") {
+                try {
+                    val appOps = getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        appOps.unsafeCheckOpNoThrow(
+                            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                            android.os.Process.myUid(),
+                            packageName
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        appOps.checkOpNoThrow(
+                            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                            android.os.Process.myUid(),
+                            packageName
+                        )
+                    }
+                    result.success(mode == android.app.AppOpsManager.MODE_ALLOWED)
+                } catch (e: Exception) {
+                    result.success(false)
+                }
+            } else if (call.method == "openUsageStatsSettings") {
+                try {
+                    val intent = Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                    result.success(true)
+                } catch (e: Exception) {
+                    result.error("USAGE_SETTINGS_ERROR", e.message, null)
+                }
+            } else if (call.method == "getAllowedWorkAppUsage") {
+                try {
+                    val allowedList = call.argument<List<String>>("allowedPackages") ?: emptyList()
+                    val allowedSet = allowedList.toSet()
+                    val startMs = (call.argument<Number>("startMs")?.toLong()) ?: (System.currentTimeMillis() - 86400000L)
+                    val endMs = (call.argument<Number>("endMs")?.toLong()) ?: System.currentTimeMillis()
+
+                    if (allowedSet.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) {
+                        result.success(emptyList<Map<String, Any>>())
+                        return@setMethodCallHandler
+                    }
+
+                    val usm = getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+                    val events = usm.queryEvents(startMs, endMs)
+                    val event = android.app.usage.UsageEvents.Event()
+                    val activeStarts = mutableMapOf<String, Long>()
+                    val intervals = mutableListOf<Map<String, Any>>()
+
+                    while (events.hasNextEvent()) {
+                        events.getNextEvent(event)
+                        val pkg = event.packageName ?: continue
+
+                        // Screen-off closes any open foreground interval
+                        if (event.eventType == android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE) {
+                            for ((openPkg, sTime) in activeStarts.toMap()) {
+                                if (event.timeStamp > sTime) {
+                                    intervals.add(mapOf(
+                                        "packageName" to openPkg,
+                                        "startMs" to sTime,
+                                        "endMs" to event.timeStamp
+                                    ))
+                                }
+                            }
+                            activeStarts.clear()
+                            continue
+                        }
+
+                        if (!allowedSet.contains(pkg)) continue
+
+                        val isResumed = event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_FOREGROUND ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_RESUMED)
+                        val isPaused = event.eventType == android.app.usage.UsageEvents.Event.MOVE_TO_BACKGROUND ||
+                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && event.eventType == android.app.usage.UsageEvents.Event.ACTIVITY_PAUSED)
+
+                        if (isResumed) {
+                            activeStarts[pkg] = event.timeStamp
+                        } else if (isPaused) {
+                            val sTime = activeStarts.remove(pkg)
+                            if (sTime != null && event.timeStamp > sTime) {
+                                intervals.add(mapOf(
+                                    "packageName" to pkg,
+                                    "startMs" to sTime,
+                                    "endMs" to event.timeStamp
+                                ))
+                            }
+                        }
+                    }
+
+                    // Close any still-open allowed app intervals at endMs
+                    for ((openPkg, sTime) in activeStarts) {
+                        if (endMs > sTime) {
+                            intervals.add(mapOf(
+                                "packageName" to openPkg,
+                                "startMs" to sTime,
+                                "endMs" to endMs
+                            ))
+                        }
+                    }
+
+                    result.success(intervals)
+                } catch (e: Exception) {
+                    result.error("USAGE_STATS_ERROR", e.message, null)
+                }
+            } else if (call.method == "isScreenInteractive") {
+                val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                result.success(pm.isInteractive)
+            } else if (call.method == "getDeviceInfo") {
+                val pInfo = packageManager.getPackageInfo(packageName, 0)
+                result.success(mapOf(
+                    "platform" to "android",
+                    "manufacturer" to (Build.MANUFACTURER ?: ""),
+                    "model" to (Build.MODEL ?: ""),
+                    "appVersion" to (pInfo.versionName ?: "1.0.0")
+                ))
             } else {
                 result.notImplemented()
             }
