@@ -254,6 +254,47 @@ exports.updatePlan = async (req, res) => {
   }
 };
 
+exports.deletePlan = async (req, res) => {
+  const planId = parseInt(req.params.id, 10);
+  if (!Number.isInteger(planId) || planId <= 0) {
+    return res.status(400).json({ error: 'Invalid salary plan ID.' });
+  }
+
+  try {
+    const assignCheck = await db.query(
+      'SELECT COUNT(*) AS cnt FROM salary_plan_assignments WHERE plan_id = $1',
+      [planId]
+    );
+    const assignedCount = parseInt(assignCheck.rows[0]?.cnt || '0', 10);
+    if (assignedCount > 0) {
+      return res.status(400).json({
+        error: 'Cannot delete salary plan because it is assigned to one or more telecallers.'
+      });
+    }
+
+    const delRes = await db.query(
+      'DELETE FROM salary_plans WHERE id = $1 RETURNING id, name',
+      [planId]
+    );
+    if (delRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Salary plan not found.' });
+    }
+
+    await writeAuditLog({
+      entityType: 'salary_plan',
+      entityId: planId,
+      action: 'delete',
+      req,
+      details: { name: delRes.rows[0].name }
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('deletePlan error:', error);
+    res.status(500).json({ error: 'Server error deleting salary plan.' });
+  }
+};
+
 exports.listAssignments = async (req, res) => {
   try {
     const resRows = await db.query(

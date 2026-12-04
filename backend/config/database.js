@@ -298,6 +298,79 @@ async function initializeSchema() {
       revoked_at TIMESTAMP DEFAULT NULL,
       created_at ${timestampType},
       UNIQUE (user_id, device_uid)
+    )`,
+
+    // Work sessions table (public schema)
+    `CREATE TABLE IF NOT EXISTS work_sessions (
+      id ${serialType},
+      telecaller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+      date DATE NOT NULL,
+      punch_in_at TIMESTAMP NOT NULL,
+      punch_out_at TIMESTAMP DEFAULT NULL,
+      is_incomplete BOOLEAN DEFAULT FALSE,
+      created_at ${timestampType}
+    )`,
+
+    // App usage intervals table (public schema)
+    `CREATE TABLE IF NOT EXISTS app_usage_intervals (
+      id ${serialType},
+      telecaller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+      package_name VARCHAR(200) NOT NULL,
+      source VARCHAR(30) DEFAULT 'work_app',
+      start_at TIMESTAMP NOT NULL,
+      end_at TIMESTAMP NOT NULL,
+      date DATE NOT NULL,
+      created_at ${timestampType},
+      UNIQUE (telecaller_id, device_id, package_name, start_at, end_at)
+    )`,
+
+    // Synced call logs table (public schema)
+    `CREATE TABLE IF NOT EXISTS synced_call_logs (
+      id ${serialType},
+      telecaller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+      contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+      phone_number VARCHAR(50) NOT NULL,
+      normalized_number VARCHAR(20) NOT NULL,
+      direction VARCHAR(20) NOT NULL,
+      status VARCHAR(20) NOT NULL,
+      sim_slot INTEGER DEFAULT NULL,
+      start_at TIMESTAMP NOT NULL,
+      duration_seconds INTEGER DEFAULT 0,
+      date DATE NOT NULL,
+      created_at ${timestampType},
+      UNIQUE (telecaller_id, device_id, normalized_number, start_at)
+    )`,
+
+    // Sales table (public schema)
+    `CREATE TABLE IF NOT EXISTS sales (
+      id ${serialType},
+      telecaller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+      amount NUMERIC(12,2) DEFAULT 0,
+      notes TEXT,
+      sold_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      date DATE NOT NULL,
+      created_at ${timestampType}
+    )`,
+
+    // Daily performance table (public schema)
+    `CREATE TABLE IF NOT EXISTS daily_performance (
+      id ${serialType},
+      telecaller_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      date DATE NOT NULL,
+      working_seconds INTEGER DEFAULT 0,
+      calling_seconds INTEGER DEFAULT 0,
+      total_calls INTEGER DEFAULT 0,
+      connected_calls INTEGER DEFAULT 0,
+      not_connected_calls INTEGER DEFAULT 0,
+      missed_calls INTEGER DEFAULT 0,
+      sales_count INTEGER DEFAULT 0,
+      last_synced_at TIMESTAMP DEFAULT NULL,
+      is_incomplete BOOLEAN DEFAULT FALSE,
+      UNIQUE (telecaller_id, date)
     )`
   ];
 
@@ -308,6 +381,31 @@ async function initializeSchema() {
       console.error('Error running migrations:', err);
       process.exit(1);
     }
+  }
+
+  // Create indexes and run salary/incentive migration on public schema
+  const publicIndexes = [
+    'CREATE INDEX IF NOT EXISTS idx_work_sessions_user_date ON work_sessions(telecaller_id, date)',
+    'CREATE INDEX IF NOT EXISTS idx_app_usage_user_date ON app_usage_intervals(telecaller_id, date)',
+    'CREATE INDEX IF NOT EXISTS idx_synced_calls_user_date ON synced_call_logs(telecaller_id, date)',
+    'CREATE INDEX IF NOT EXISTS idx_sales_user_date ON sales(telecaller_id, date)',
+    'CREATE INDEX IF NOT EXISTS idx_daily_perf_user_date ON daily_performance(telecaller_id, date)'
+  ];
+  for (const idxSql of publicIndexes) {
+    try {
+      await queryMain(idxSql);
+    } catch (err) {
+      console.error('Error creating index in public schema:', err.message);
+    }
+  }
+  try {
+    const salarySqlPath = path.join(__dirname, '..', 'migrations', 'salary_incentive_tables.sql');
+    if (fs.existsSync(salarySqlPath)) {
+      const salarySql = fs.readFileSync(salarySqlPath, 'utf8');
+      await queryMain(salarySql);
+    }
+  } catch (err) {
+    console.error('Salary migration error in public schema:', err.message);
   }
 
   // Add plain_password column if it doesn't exist

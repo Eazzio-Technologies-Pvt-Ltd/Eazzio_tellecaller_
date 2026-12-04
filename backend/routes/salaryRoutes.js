@@ -10,6 +10,7 @@ router.get('/my', authMiddleware('telecaller'), salaryController.getMySalaryAndT
 router.get('/plans', authMiddleware('admin'), salaryController.listPlans);
 router.post('/plans', authMiddleware('admin'), salaryController.createPlan);
 router.put('/plans/:id', authMiddleware('admin'), salaryController.updatePlan);
+router.delete('/plans/:id', authMiddleware('admin'), salaryController.deletePlan);
 
 router.get('/assignments', authMiddleware('admin'), salaryController.listAssignments);
 router.post('/assignments', authMiddleware('admin'), salaryController.assignPlan);

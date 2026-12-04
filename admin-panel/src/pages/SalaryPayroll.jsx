@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Plus, CheckCircle, XCircle, DollarSign, Sliders, Users, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Download, Plus, CheckCircle, XCircle, DollarSign, Sliders, Users, AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
 import API_BASE_URL from '../config/api';
 
 function currentMonthIST() {
@@ -158,6 +158,25 @@ export default function SalaryPayroll({ token }) {
     }
     setShowPlanModal(false);
     loadData();
+  };
+
+  const handleDeletePlan = async (plan) => {
+    if (!window.confirm(`Delete salary plan "${plan.name}"?`)) return;
+    setError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/salary/plans/${plan.id}`, {
+        method: 'DELETE',
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to delete plan');
+        return;
+      }
+      loadData();
+    } catch (err) {
+      setError(err.message || 'Failed to delete plan');
+    }
   };
 
   const handleAssignSubmit = async (e) => {
@@ -374,9 +393,17 @@ export default function SalaryPayroll({ token }) {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '14px' }}>
             {plans.map((p) => (
               <div key={p.id} style={{ padding: '16px', borderRadius: '10px', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                   <h3 style={{ margin: 0 }}>{p.name}</h3>
-                  <button onClick={() => openEditPlan(p)} style={{ padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>Edit</button>
+                  <div style={{ display: 'flex', gap: '6px' }}>
+                    <button onClick={() => openEditPlan(p)} style={{ padding: '4px 10px', borderRadius: '6px', cursor: 'pointer' }}>Edit</button>
+                    <button
+                      onClick={() => handleDeletePlan(p)}
+                      style={{ padding: '4px 10px', borderRadius: '6px', background: 'rgba(239,68,68,0.12)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.35)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  </div>
                 </div>
                 <div style={{ fontSize: '18px', fontWeight: 700, margin: '8px 0' }}>Base: ₹{Number(p.base_salary).toFixed(2)}</div>
                 <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
