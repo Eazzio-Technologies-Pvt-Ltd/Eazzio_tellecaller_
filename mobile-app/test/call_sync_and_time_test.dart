@@ -14,6 +14,21 @@ void main() {
     });
   });
 
+  group('normalizeDialablePhoneNumber', () {
+    test('preserves country code and removes formatting', () {
+      expect(normalizeDialablePhoneNumber('+91 98765-43210'), '+919876543210');
+      expect(normalizeDialablePhoneNumber('98765 43210'), '9876543210');
+      expect(normalizeDialablePhoneNumber('0091-98765-43210'), '+919876543210');
+      expect(normalizeDialablePhoneNumber('+1 (415) 555-0123'), '+14155550123');
+    });
+
+    test('rejects invalid numbers instead of stripping arbitrary text', () {
+      expect(normalizeDialablePhoneNumber('abc 9876543210'), '');
+      expect(normalizeDialablePhoneNumber('12345'), '');
+      expect(normalizeDialablePhoneNumber('1234567890123456'), '');
+    });
+  });
+
   group('isWithinTrackedHours', () {
     test('respects punchInAt and punchOutAt bounds', () {
       final punchIn = DateTime.utc(2026, 5, 1, 4, 0, 0);

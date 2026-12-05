@@ -135,6 +135,11 @@ const BillingPage = ({ theme, user, setToken, setUser }) => {
 
   useEffect(() => {
     fetchBillingData();
+    const onFocus = () => {
+      fetchBillingData();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [isCompanyAdmin]);
 
   const formatDate = (dateStr) => {
@@ -298,16 +303,10 @@ const BillingPage = ({ theme, user, setToken, setUser }) => {
               textAlign: 'center'
             }}>
               {upgradeSuccess ? (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
                   <div style={{ fontSize: '2.5rem' }}>🎉</div>
                   <h3 style={{ margin: 0, color: '#6366f1', fontSize: '1.4rem', fontWeight: '800' }}>Subscription Activated!</h3>
-                  <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Your account has been upgraded. Please refresh the page to continue with your new registration code.</p>
-                  <button
-                    onClick={() => window.location.reload()}
-                    style={{ padding: '10px 24px', background: '#6366f1', color: '#fff', border: 'none', borderRadius: '8px', fontWeight: '700', cursor: 'pointer', fontSize: '0.9rem' }}
-                  >
-                    Refresh Now
-                  </button>
+                  <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Your account has been upgraded and your billing plan is now active.</p>
                 </div>
               ) : showUpgradeForm ? (
                 <div style={{ textAlign: 'left' }}>
@@ -323,30 +322,30 @@ const BillingPage = ({ theme, user, setToken, setUser }) => {
                     prefillEmail={user.email}
                     prefillNoOfTelecallers={user.noOfTelecallers || 1}
                     onBack={() => setShowUpgradeForm(false)}
-                    onRenewalSuccess={(data) => {
+                    onRenewalSuccess={async (data) => {
                       setShowUpgradeForm(false);
-                      // Store new token so page refresh works correctly
                       const activeToken = (data && data.token) ? data.token : localStorage.getItem('token');
                       if (data && data.token) {
                         localStorage.setItem('token', data.token);
+                        if (data.refreshToken) {
+                          localStorage.setItem('eazzio_refresh_token', data.refreshToken);
+                        }
                         if (setToken) setToken(data.token);
                       }
-                      
-                      // Fetch updated profile
-                      fetch(`${API_BASE_URL}/api/auth/me`, {
-                        headers: {
-                          'Authorization': `Bearer ${activeToken}`
+
+                      try {
+                        const meRes = await fetch(`${API_BASE_URL}/api/auth/me`, {
+                          headers: { 'Authorization': `Bearer ${activeToken}` }
+                        });
+                        if (meRes.ok) {
+                          const userData = await meRes.json();
+                          if (setUser) setUser(userData);
                         }
-                      })
-                      .then(res => res.json())
-                      .then(userData => {
-                        if (setUser) setUser(userData);
-                        setUpgradeSuccess(true);
-                      })
-                      .catch(err => {
+                      } catch (err) {
                         console.error('Error fetching updated user:', err);
-                        setUpgradeSuccess(true);
-                      });
+                      }
+                      await fetchBillingData();
+                      setUpgradeSuccess(true);
                     }}
                   />
                 </div>

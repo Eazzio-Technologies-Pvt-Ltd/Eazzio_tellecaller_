@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import API_BASE_URL from '../config/api';
-import { UserPlus, Mail, Shield, User, Lock, Trash2, Phone, FileSpreadsheet, Pencil, CreditCard, AlertTriangle, RefreshCw } from 'lucide-react';
+import { UserPlus, Mail, Shield, User, Lock, Trash2, Phone, FileSpreadsheet, Pencil, CreditCard, AlertTriangle, RefreshCw, IndianRupee } from 'lucide-react';
 
 const Telecallers = () => {
   const [callers, setCallers] = useState([]);
@@ -14,6 +14,7 @@ const Telecallers = () => {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [salary, setSalary] = useState('');
 
   // Bulk Upload state
   const [csvFile, setCsvFile] = useState(null);
@@ -23,6 +24,7 @@ const Telecallers = () => {
   const [editId, setEditId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editSalary, setEditSalary] = useState('');
 
   // Edit Surcharge Payment States
   const [editCount, setEditCount] = useState(0);
@@ -90,6 +92,11 @@ const Telecallers = () => {
       return;
     }
 
+    if (salary !== '' && (!Number.isFinite(Number(salary)) || Number(salary) < 0)) {
+      setFormError('Salary must be a valid non-negative number.');
+      return;
+    }
+
     try {
       // NOTE: Passing Authorization header ensures the request is routed to this company's tenant DB
       const response = await fetch(`${API_BASE_URL}/api/auth/register`, {
@@ -101,7 +108,8 @@ const Telecallers = () => {
         body: JSON.stringify({
           name,
           email,
-          role: 'telecaller'
+          role: 'telecaller',
+          ...(salary !== '' ? { salary: Number(salary) } : {})
         })
       });
 
@@ -110,7 +118,7 @@ const Telecallers = () => {
       if (!response.ok) {
         if (response.status === 403 && data.error === 'limit_exceeded') {
           // Open the Pay & Register modal
-          setPendingCaller({ name, email });
+          setPendingCaller({ name, email, salary: salary !== '' ? Number(salary) : null });
           setLimitErrorDetails({
             allowedLimit: data.allowedLimit,
             rate: data.rate,
@@ -126,6 +134,7 @@ const Telecallers = () => {
       setName('');
       setEmail('');
       setPassword('');
+      setSalary('');
       fetchTelecallers();
       setTimeout(() => {
         setIsModalOpen(false);
@@ -171,6 +180,7 @@ const Telecallers = () => {
         setEditId(caller.id);
         setEditName(caller.name);
         setEditEmail(caller.email || '');
+        setEditSalary(caller.salary !== null && caller.salary !== undefined ? String(caller.salary) : '');
         setIsEditModalOpen(true);
       }
     } catch (err) {
@@ -210,6 +220,7 @@ const Telecallers = () => {
           setEditId(pendingEditCaller.id);
           setEditName(pendingEditCaller.name);
           setEditEmail(pendingEditCaller.email || '');
+          setEditSalary(pendingEditCaller.salary !== null && pendingEditCaller.salary !== undefined ? String(pendingEditCaller.salary) : '');
           setFormSuccess('Payment of ₹20 successful! You may now edit.');
           setPendingEditCaller(null);
           setIsEditModalOpen(true);
@@ -272,6 +283,7 @@ const Telecallers = () => {
               body: JSON.stringify({
                 name: pendingCaller.name,
                 email: pendingCaller.email,
+                ...(pendingCaller.salary !== null && pendingCaller.salary !== undefined ? { salary: pendingCaller.salary } : {}),
                 razorpay_order_id: response.razorpay_order_id,
                 razorpay_payment_id: response.razorpay_payment_id,
                 razorpay_signature: response.razorpay_signature
@@ -285,6 +297,7 @@ const Telecallers = () => {
             setName('');
             setEmail('');
             setPassword('');
+            setSalary('');
             fetchTelecallers();
             setTimeout(() => {
               setIsModalOpen(false);
@@ -329,6 +342,11 @@ const Telecallers = () => {
       return;
     }
 
+    if (editSalary !== '' && (isNaN(Number(editSalary)) || Number(editSalary) < 0)) {
+      setFormError('Salary must be a valid non-negative number.');
+      return;
+    }
+
     try {
       const response = await fetch(`${API_BASE_URL}/api/auth/telecallers/${editId}`, {
         method: 'PUT',
@@ -338,7 +356,8 @@ const Telecallers = () => {
         },
         body: JSON.stringify({
           name: editName,
-          email: editEmail
+          email: editEmail,
+          salary: editSalary !== '' ? Number(editSalary) : null
         })
       });
 
@@ -386,15 +405,17 @@ const Telecallers = () => {
           const line = lines[i].trim();
           if (!line) continue;
 
-          // Simple comma parsing (Name,Mobile)
+          // Simple comma parsing (Name,Mobile,Salary?)
           const cols = line.split(',');
           if (cols.length < 2) continue;
 
           const tcName = cols[0].trim().replace(/^["']|["']$/g, '');
           const tcEmail = cols[1].trim().replace(/^["']|["']$/g, '');
+          const tcSalaryRaw = cols[2] ? cols[2].trim().replace(/^["']|["']$/g, '') : '';
+          const tcSalary = tcSalaryRaw !== '' && Number.isFinite(Number(tcSalaryRaw)) && Number(tcSalaryRaw) >= 0 ? Number(tcSalaryRaw) : null;
 
           if (tcName && tcEmail) {
-            telecallers.push({ name: tcName, email: tcEmail });
+            telecallers.push({ name: tcName, email: tcEmail, ...(tcSalary !== null ? { salary: tcSalary } : {}) });
           }
         }
 
@@ -584,6 +605,7 @@ const Telecallers = () => {
                 <tr>
                   <th>Name</th>
                   <th>Mobile Number</th>
+                  <th>Salary</th>
                   <th>Current Status</th>
                   <th>{filterType === 'date' ? "Today's Talk Time" : "Monthly Talk Time"}</th>
                   <th>Active Work Time</th>
@@ -595,7 +617,7 @@ const Telecallers = () => {
               <tbody>
                 {callers.length === 0 ? (
                   <tr>
-                    <td colSpan="8" style={{ textAlign: 'center', color: '#6b7280' }}>
+                    <td colSpan="9" style={{ textAlign: 'center', color: '#6b7280' }}>
                       No telecallers registered yet. Click the register button to add one.
                     </td>
                   </tr>
@@ -604,6 +626,9 @@ const Telecallers = () => {
                     <tr key={caller.id}>
                       <td style={{ fontWeight: '600' }}>{caller.name}</td>
                       <td style={{ color: 'var(--text-secondary)' }}>{caller.email || 'N/A'}</td>
+                      <td style={{ fontWeight: '600', color: 'var(--text-primary)' }}>
+                        {caller.salary !== null && caller.salary !== undefined ? `₹${Number(caller.salary).toLocaleString()}` : '—'}
+                      </td>
                       <td>
                         <span className={`badge badge-${caller.status}`}>
                           <span className={`dot dot-${caller.status}`}></span>
@@ -701,7 +726,7 @@ const Telecallers = () => {
                   </div>
                 </div>
 
-                <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+                <div className="form-group" style={{ marginBottom: '1.25rem' }}>
                   <label>Mobile Number (Login ID)</label>
                   <div style={styles.inputWrapper}>
                     <Phone size={16} style={styles.inputIcon} />
@@ -712,6 +737,22 @@ const Telecallers = () => {
                       onChange={(e) => setEmail(e.target.value)}
                       style={styles.inputWithIcon}
                       required
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+                  <label>Monthly Salary (₹, Optional)</label>
+                  <div style={styles.inputWrapper}>
+                    <IndianRupee size={16} style={styles.inputIcon} />
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="e.g. 15000"
+                      value={salary}
+                      onChange={(e) => setSalary(e.target.value)}
+                      style={styles.inputWithIcon}
                     />
                   </div>
                 </div>
@@ -747,7 +788,8 @@ const Telecallers = () => {
                     <p style={{ margin: 0, fontWeight: '700', color: 'var(--text-primary)', marginBottom: '4px' }}>CSV Formatting Guideline:</p>
                     <p style={{ margin: 0 }}>Column 1: <strong>Name</strong> (Full Name)</p>
                     <p style={{ margin: 0 }}>Column 2: <strong>Mobile</strong> (10-digit number)</p>
-                    <p style={{ marginTop: '6px', fontStyle: 'italic', margin: 0 }}>Example row: <code>Ramesh Kumar,9876543210</code></p>
+                    <p style={{ margin: 0 }}>Column 3 (Optional): <strong>Salary</strong> (Numeric)</p>
+                    <p style={{ marginTop: '6px', fontStyle: 'italic', margin: 0 }}>Example row: <code>Ramesh Kumar,9876543210,15000</code></p>
                   </div>
                 </div>
 
@@ -800,7 +842,7 @@ const Telecallers = () => {
                 </div>
               </div>
 
-              <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+              <div className="form-group" style={{ marginBottom: '1.25rem' }}>
                 <label>Mobile Number (Login ID)</label>
                 <div style={styles.inputWrapper}>
                   <Phone size={16} style={styles.inputIcon} />
@@ -811,6 +853,22 @@ const Telecallers = () => {
                     onChange={(e) => setEditEmail(e.target.value)}
                     style={styles.inputWithIcon}
                     required
+                  />
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '1.5rem' }}>
+                <label>Monthly Salary (₹, Optional)</label>
+                <div style={styles.inputWrapper}>
+                  <IndianRupee size={16} style={styles.inputIcon} />
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="e.g. 15000"
+                    value={editSalary}
+                    onChange={(e) => setEditSalary(e.target.value)}
+                    style={styles.inputWithIcon}
                   />
                 </div>
               </div>

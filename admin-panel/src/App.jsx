@@ -531,6 +531,7 @@ const App = () => {
     };
     const onForceLogout = () => {
       localStorage.removeItem('token');
+      localStorage.removeItem('eazzio_refresh_token');
       setToken(null);
       setUser(null);
     };
@@ -558,9 +559,8 @@ const App = () => {
       })
         .then(res => {
           if (!res.ok) {
-            if (res.status === 401 || res.status === 403 || res.status === 404) {
-              handleLogout();
-            }
+            // Do not wipe session on transient 5xx / cold-start / unrefreshed 401;
+            // api.js fetch interceptor handles confirmed 401 refresh failures via eazzio-auth-logout.
             throw new Error(`Token validation failed with status: ${res.status}`);
           }
           return res.json();
@@ -627,6 +627,9 @@ const App = () => {
       }
 
       localStorage.setItem('token', data.token);
+      if (data.refreshToken) {
+        localStorage.setItem('eazzio_refresh_token', data.refreshToken);
+      }
       setToken(data.token);
       setUser(data.user);
       setActiveTab('dashboard');
@@ -780,6 +783,9 @@ const App = () => {
 
       // Auto-login with returned token & user details
       localStorage.setItem('token', data.token);
+      if (data.refreshToken) {
+        localStorage.setItem('eazzio_refresh_token', data.refreshToken);
+      }
       setToken(data.token);
       setUser(data.user);
       setActiveTab('dashboard');
@@ -809,6 +815,7 @@ const App = () => {
       // ignore network error on logout
     }
     localStorage.removeItem('token');
+    localStorage.removeItem('eazzio_refresh_token');
     setToken(null);
     setUser(null);
   };
@@ -1578,7 +1585,7 @@ const App = () => {
             </h2>
             <p style={{ color: 'var(--text-secondary)', marginTop: '8px', fontSize: '0.95rem', textAlign: 'center', lineHeight: '1.5' }}>
               {isDemo
-                ? 'Your 1-week free trial has expired. To continue using Eazzio and access your campaigns, please purchase a subscription.'
+                ? 'Your 1-week free trial has expired. To continue using Eazzio and access your lead assignments, please purchase a subscription.'
                 : 'Your Eazzio subscription has expired. Please contact Eazzio Support or the system administrator to renew the plan.'}
             </p>
           </div>
@@ -1595,6 +1602,9 @@ const App = () => {
                 const activeToken = (data && data.token) ? data.token : token;
                 if (data && data.token) {
                   localStorage.setItem('token', data.token);
+                  if (data.refreshToken) {
+                    localStorage.setItem('eazzio_refresh_token', data.refreshToken);
+                  }
                   setToken(data.token);
                 }
                 fetch(`${API_BASE_URL}/api/auth/me`, {

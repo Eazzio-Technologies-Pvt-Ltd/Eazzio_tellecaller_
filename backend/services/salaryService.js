@@ -132,11 +132,12 @@ function calculateSalaryFromInputs({
     }
   }
 
-  // Incentives (apply ONLY if target_met)
+  // Incentives (apply ONLY if incentives_enabled !== false AND target_met)
+  const incentivesEnabled = plan.incentives_enabled !== false;
   let incentivePaise = 0;
   const incentiveDetails = [];
 
-  if (targetMet) {
+  if (incentivesEnabled && targetMet) {
     for (const r of rules) {
       const type = r.rule_type || r.ruleType;
       const amtPaise = toPaise(r.amount);
@@ -206,6 +207,7 @@ function calculateSalaryFromInputs({
     breakdown: {
       metrics: metricBreakdown,
       belowTargetPolicy: plan.below_target_policy || 'pro_rata',
+      incentivesEnabled,
       incentiveDetails,
       maxIncentive: plan.max_incentive !== null && plan.max_incentive !== undefined ? Number(plan.max_incentive) : null
     }
@@ -369,6 +371,7 @@ async function recalculateMonthForTelecaller(telecallerId, monthStr) {
     below_target_policy: row.below_target_policy,
     min_call_seconds: minCallSec,
     max_incentive: row.max_incentive !== null ? Number(row.max_incentive) : null,
+    incentives_enabled: row.incentives_enabled !== false,
     rules: rulesRes.rows
   };
 

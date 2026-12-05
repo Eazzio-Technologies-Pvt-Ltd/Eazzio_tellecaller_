@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import API_BASE_URL from '../config/api';
 import { Plus, Play, Pause, CheckCircle2, Upload, Music, Volume2, Trash2, User, Users, UserCheck, Check, UploadCloud, X } from 'lucide-react';
 
+const toLeadListMessage = (message) =>
+  String(message || '').replace(/\bcampaigns?\b/gi, 'lead list');
+
 const Campaigns = ({ user }) => {
   const [campaigns, setCampaigns] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -110,7 +113,7 @@ const Campaigns = ({ user }) => {
         throw new Error(data.error || 'Failed to import contacts.');
       }
 
-      setImportSuccess(data.message || 'Contacts imported and split successfully!');
+      setImportSuccess(toLeadListMessage(data.message || 'Contacts imported and split successfully!'));
       setCsvFile(null);
       setImportAssignTo('');
       setSelectedTelecallers([]);
@@ -120,7 +123,7 @@ const Campaigns = ({ user }) => {
         setImportSuccess('');
       }, 1500);
     } catch (err) {
-      setImportError(err.message);
+      setImportError(toLeadListMessage(err.message));
     } finally {
       setImporting(false);
     }
@@ -132,18 +135,18 @@ const Campaigns = ({ user }) => {
     setFormSuccess('');
 
     if (!name) {
-      setFormError('Campaign name is required.');
+      setFormError('Lead list name is required.');
       return;
     }
 
     if (user) {
       const currentCampaignsCount = campaigns.length;
       if (user.planType === 'basic' && currentCampaignsCount >= 10) {
-        setFormError('Campaign limit reached. Basic plan is limited to 10 campaigns. Please upgrade your subscription.');
+        setFormError('Lead list limit reached. The Basic plan allows up to 10 lead lists. Please upgrade your subscription.');
         return;
       }
       if (user.planType === 'starter' && currentCampaignsCount >= 30) {
-        setFormError('Campaign limit reached. Starter plan is limited to 30 campaigns. Please upgrade your subscription.');
+        setFormError('Lead list limit reached. The Starter plan allows up to 30 lead lists. Please upgrade your subscription.');
         return;
       }
     }
@@ -160,10 +163,10 @@ const Campaigns = ({ user }) => {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to create campaign.');
+        throw new Error(data.error || 'Failed to create lead list.');
       }
 
-      setFormSuccess('Campaign created successfully!');
+      setFormSuccess('Lead list created successfully!');
       setName('');
       setDescription('');
       fetchCampaigns();
@@ -187,7 +190,7 @@ const Campaigns = ({ user }) => {
         setIsImportModalOpen(true);
       }, 1500);
     } catch (err) {
-      setFormError(err.message);
+      setFormError(toLeadListMessage(err.message));
     }
   };
 
@@ -213,7 +216,7 @@ const Campaigns = ({ user }) => {
         fetchCampaigns();
       } else {
         const errData = await response.json();
-        alert(errData.error || 'Failed to update campaign status.');
+        alert(toLeadListMessage(errData.error || 'Failed to update lead list status.'));
       }
     } catch (err) {
       console.error('Error changing campaign status:', err);
@@ -240,7 +243,7 @@ const Campaigns = ({ user }) => {
   };
 
   const handleDeleteCampaign = async (id, campaignName) => {
-    const confirmed = window.confirm(`Are you sure you want to delete campaign "${campaignName}"?\nWARNING: This will permanently delete all contacts and call recordings associated with this campaign!`);
+    const confirmed = window.confirm(`Are you sure you want to delete lead list "${campaignName}"?\nWARNING: This will permanently delete all contacts and call recordings associated with this lead list!`);
     if (!confirmed) return;
 
     try {
@@ -253,13 +256,13 @@ const Campaigns = ({ user }) => {
 
       const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to delete campaign.');
+        throw new Error(data.error || 'Failed to delete lead list.');
       }
 
-      alert('Campaign deleted successfully.');
+      alert('Lead list deleted successfully.');
       fetchCampaigns();
     } catch (err) {
-      alert(`Error: ${err.message}`);
+      alert(`Error: ${toLeadListMessage(err.message)}`);
     }
   };
 
@@ -269,24 +272,24 @@ const Campaigns = ({ user }) => {
     <div>
       <div style={styles.header}>
         <div>
-          <h1>Call Campaigns</h1>
-          <p className="subtitle">Launch auto-calling campaigns and manage client lists.</p>
+          <h1>Assign Lead</h1>
+          <p className="subtitle">Create lead lists and assign them to your telecallers.</p>
         </div>
         <button className="btn btn-primary" onClick={() => setIsCreateModalOpen(true)}>
           <Plus size={18} />
-          Create Campaign
+          Create Lead List
         </button>
       </div>
 
       <div className="glass-card">
         {loading ? (
-          <div style={{ color: 'var(--text-primary)', textAlign: 'center', padding: '2rem' }}>Loading campaigns...</div>
+          <div style={{ color: 'var(--text-primary)', textAlign: 'center', padding: '2rem' }}>Loading lead lists...</div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table>
               <thead>
                 <tr>
-                  <th>Campaign Name</th>
+                  <th>Lead List Name</th>
                   <th>Description</th>
                   <th>Status</th>
                   <th>Progress</th>
@@ -297,7 +300,7 @@ const Campaigns = ({ user }) => {
                 {campaigns.length === 0 ? (
                   <tr>
                     <td colSpan="6" style={{ textAlign: 'center', color: '#6b7280' }}>
-                      No campaigns created yet. Click 'Create Campaign' to get started.
+                      No lead lists created yet. Click 'Create Lead List' to get started.
                     </td>
                   </tr>
                 ) : (
@@ -392,7 +395,7 @@ const Campaigns = ({ user }) => {
                             <button 
                               className="btn btn-secondary"
                               style={styles.deleteButton}
-                              title="Delete Campaign"
+                              title="Delete Lead List"
                               onClick={() => handleDeleteCampaign(camp.id, camp.name)}
                             >
                               <Trash2 size={16} color="#ef4444" />
@@ -413,16 +416,16 @@ const Campaigns = ({ user }) => {
       {isCreateModalOpen && (
         <div className="modal-overlay">
           <div className="modal-content">
-            <h2>Create Call Campaign</h2>
+            <h2>Create Lead List</h2>
             <form onSubmit={handleCreateCampaign} style={{ marginTop: '1rem' }}>
               {formError && <div style={styles.errorBanner}>{formError}</div>}
               {formSuccess && <div style={styles.successBanner}>{formSuccess}</div>}
 
               <div className="form-group">
-                <label>Campaign Name</label>
+                <label>Lead List Name</label>
                 <input 
                   type="text" 
-                  placeholder="E.g., Diwali Offer Broadcast" 
+                  placeholder="E.g., Diwali Offer Leads"
                   value={name} 
                   onChange={(e) => setName(e.target.value)}
                 />
@@ -431,7 +434,7 @@ const Campaigns = ({ user }) => {
               <div className="form-group">
                 <label>Description</label>
                 <textarea 
-                  placeholder="Describe the campaign objectives..." 
+                  placeholder="Describe the lead list objectives..."
                   rows="3" 
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
@@ -443,7 +446,7 @@ const Campaigns = ({ user }) => {
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">
-                  Create Campaign
+                  Create Lead List
                 </button>
               </div>
             </form>
@@ -457,7 +460,7 @@ const Campaigns = ({ user }) => {
           <div className="modal-content" style={{ maxWidth: '520px', width: '90%' }}>
             <h2>Import Contacts CSV</h2>
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.25rem' }}>
-              Campaign: <strong>{importCampaignName}</strong>
+              Lead List: <strong>{importCampaignName}</strong>
               <br />
               Upload a .csv containing columns: <strong>Name</strong> and <strong>Phone</strong> (or <strong>Phone Number</strong>).
             </p>

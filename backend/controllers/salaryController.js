@@ -97,8 +97,11 @@ exports.createPlan = async (req, res) => {
     belowTargetPolicy = 'pro_rata',
     minCallSeconds = 1,
     maxIncentive = null,
+    incentivesEnabled = true,
     rules = []
   } = req.body;
+
+  const isIncentivesEnabled = incentivesEnabled !== false && incentivesEnabled !== 'false';
 
   try {
     await db.query('BEGIN');
@@ -106,8 +109,8 @@ exports.createPlan = async (req, res) => {
       `INSERT INTO salary_plans (
          name, base_salary, target_calling_minutes, target_connected_calls, target_efficiency_pct, target_sales,
          weight_calling_minutes, weight_connected_calls, weight_efficiency, weight_sales,
-         below_target_policy, min_call_seconds, max_incentive, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+         below_target_policy, min_call_seconds, max_incentive, incentives_enabled, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
       [
         String(name).trim(),
         Number(baseSalary),
@@ -122,6 +125,7 @@ exports.createPlan = async (req, res) => {
         belowTargetPolicy,
         Math.max(1, parseInt(minCallSeconds || 1, 10)),
         maxIncentive === '' || maxIncentive === null || maxIncentive === undefined ? null : Number(maxIncentive),
+        isIncentivesEnabled,
         req.user?.id || null
       ]
     );
@@ -179,8 +183,11 @@ exports.updatePlan = async (req, res) => {
     belowTargetPolicy = 'pro_rata',
     minCallSeconds = 1,
     maxIncentive = null,
+    incentivesEnabled = true,
     rules = []
   } = req.body;
+
+  const isIncentivesEnabled = incentivesEnabled !== false && incentivesEnabled !== 'false';
 
   try {
     await db.query('BEGIN');
@@ -189,8 +196,8 @@ exports.updatePlan = async (req, res) => {
          name = $1, base_salary = $2, target_calling_minutes = $3, target_connected_calls = $4,
          target_efficiency_pct = $5, target_sales = $6,
          weight_calling_minutes = $7, weight_connected_calls = $8, weight_efficiency = $9, weight_sales = $10,
-         below_target_policy = $11, min_call_seconds = $12, max_incentive = $13, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $14 RETURNING *`,
+         below_target_policy = $11, min_call_seconds = $12, max_incentive = $13, incentives_enabled = $14, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $15 RETURNING *`,
       [
         String(name).trim(),
         Number(baseSalary),
@@ -205,6 +212,7 @@ exports.updatePlan = async (req, res) => {
         belowTargetPolicy,
         Math.max(1, parseInt(minCallSeconds || 1, 10)),
         maxIncentive === '' || maxIncentive === null || maxIncentive === undefined ? null : Number(maxIncentive),
+        isIncentivesEnabled,
         planId
       ]
     );
@@ -239,11 +247,26 @@ exports.updatePlan = async (req, res) => {
       details: { name: updRes.rows[0].name }
     });
 
-    // Recalculate current month for assigned telecallers (skips frozen months)
+    // Recalculate the current month for assigned telecallers (skips frozen months).
     const currentMonth = getCompanyDateString(new Date(), 'Asia/Kolkata').slice(0, 7);
     const assignUsers = await db.query('SELECT DISTINCT telecaller_id FROM salary_plan_assignments WHERE plan_id = $1', [planId]);
+    const recalculated = new Set();
+    if (!isIncentivesEnabled) {
+      const pendingCalculations = await db.query(
+        `SELECT DISTINCT telecaller_id, month
+         FROM salary_calculations
+         WHERE plan_id = $1 AND status NOT IN ('approved', 'paid')`,
+        [planId]
+      );
+      for (const calculation of pendingCalculations.rows) {
+        await recalculateMonthForTelecaller(calculation.telecaller_id, calculation.month);
+        recalculated.add(`${calculation.telecaller_id}:${calculation.month}`);
+      }
+    }
     for (const u of assignUsers.rows) {
-      await recalculateMonthForTelecaller(u.telecaller_id, currentMonth);
+      if (!recalculated.has(`${u.telecaller_id}:${currentMonth}`)) {
+        await recalculateMonthForTelecaller(u.telecaller_id, currentMonth);
+      }
     }
 
     res.json({ success: true, plan: { ...updRes.rows[0], rules: insertedRules } });

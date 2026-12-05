@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
 import 'package:eazzio_telecaller/services/call_service.dart';
 import 'package:eazzio_telecaller/services/layout_service.dart';
+import 'package:eazzio_telecaller/services/call_sync/phone_normalizer.dart';
 import 'package:eazzio_telecaller/services/recording_service.dart';
 
 class DirectCallScreen extends StatefulWidget {
@@ -27,6 +28,11 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   final TextEditingController _phoneController = TextEditingController();
   bool _isDialing = false;
   bool _isCallActive = false;
+  bool _isSaving = false;
+  bool _phonePermissionDenied = false;
+  bool _callLogPermissionDenied = false;
+  String? _permissionError;
+  String? _pendingSaveRequestId;
   int _callDurationSeconds = 0;
   Timer? _callDurationTimer;
   int _callStartTimestamp = 0;
@@ -50,7 +56,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   DateTime? _rangeStart;
   DateTime? _rangeEnd;
 
-  static const _callStatuses = ['Answered', 'Not Answered', 'Busy', 'Switched Off'];
+  static const _callStatuses = ['Answered', 'Not Answered', 'Busy', 'Switched Off', 'Missed'];
   static const _callOutcomes = ['Interested', 'Not Interested', 'Follow-up Required', 'Converted'];
 
   @override
@@ -76,18 +82,70 @@ class _DirectCallScreenState extends State<DirectCallScreen>
   }
 
   Future<void> _initCallListener() async {
-    final phone = await Permission.phone.request();
-    if (!phone.isGranted) return;
-    _callService.startListening();
-    _phoneStateSub = _callService.callStateStream.listen((status) {
-      if (status == PhoneStateStatus.CALL_STARTED) _onCallConnected();
-      if (status == PhoneStateStatus.CALL_ENDED || status == PhoneStateStatus.NOTHING) _onCallDisconnected();
-    });
+    var phoneGranted = false;
+    try {
+      final statuses = await [Permission.phone, Permission.microphone].request();
+      final phone = statuses[Permission.phone];
+      if (phone == null || !phone.isGranted) {
+        if (mounted) setState(() => _phonePermissionDenied = true);
+        return;
+      }
+      phoneGranted = true;
+      if (mounted) {
+        setState(() {
+          _phonePermissionDenied = false;
+          _permissionError = null;
+        });
+      }
+
+      const channel = MethodChannel('com.eazzio.eazzio_telecaller/app_control');
+      var hasCallLogPermission =
+          await channel.invokeMethod<bool>('checkCallLogPermission') ?? false;
+      if (!hasCallLogPermission) {
+        hasCallLogPermission =
+            await channel.invokeMethod<bool>('requestCallLogPermission') ?? false;
+      }
+      if (mounted) {
+        setState(() => _callLogPermissionDenied = !hasCallLogPermission);
+      }
+
+      _callService.startListening();
+      _phoneStateSub?.cancel();
+      _phoneStateSub = _callService.callStateStream.listen((status) {
+        if (status == PhoneStateStatus.CALL_STARTED) _onCallConnected();
+        if (status == PhoneStateStatus.CALL_ENDED) _onCallDisconnected();
+        if (status == PhoneStateStatus.NOTHING &&
+            (_isCallActive ||
+                (_isDialing &&
+                    DateTime.now().millisecondsSinceEpoch - _callStartTimestamp > 2000))) {
+          _onCallDisconnected();
+        }
+      });
+    } on PlatformException catch (error) {
+      debugPrint('Direct call permission setup error: ${error.code}');
+      if (mounted) {
+        setState(() {
+          _permissionError = 'Unable to check call permissions. Open app settings to review them.';
+          _phonePermissionDenied = !phoneGranted;
+          _callLogPermissionDenied = phoneGranted;
+        });
+      }
+    } on MissingPluginException catch (error) {
+      debugPrint('Direct call permission plugin unavailable: ${error.message}');
+      if (mounted) {
+        setState(() {
+          _permissionError = 'Call permission service is unavailable. Restart the app and try again.';
+          _phonePermissionDenied = !phoneGranted;
+          _callLogPermissionDenied = phoneGranted;
+        });
+      }
+    }
   }
 
   void _onCallConnected() {
-    if (_isCallActive) return;
+    if (_isCallActive || !mounted) return;
     setState(() { _isDialing = false; _isCallActive = true; });
+    _callDurationTimer?.cancel();
     _callDurationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _callDurationSeconds++);
     });
@@ -111,6 +169,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
     // Auto-detect call outcome
     await _detectCallOutcome();
 
+    if (!mounted) return;
     setState(() {
       _isCallActive = false;
       _isDialing = false;
@@ -124,6 +183,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       const channel = MethodChannel('com.eazzio.eazzio_telecaller/app_control');
       for (int attempt = 1; attempt <= 6; attempt++) {
         await Future.delayed(Duration(milliseconds: attempt == 1 ? 1500 : 1000));
+        if (!mounted) return;
         final dynamic logs = await channel.invokeMethod('getRecentCallLogs', {'limit': 20});
         if (logs is List) {
           for (final log in logs) {
@@ -138,11 +198,10 @@ class _DirectCallScreenState extends State<DirectCallScreen>
               if (match) {
                 final int duration = log['duration'] ?? 0;
                 final int type = log['type'] ?? 0;
+                if (!mounted) return;
                 setState(() {
                   _callDurationSeconds = duration;
-                  if (type == 2) {
-                    _detectedCallStatus = duration > 0 ? 'Answered' : 'Not Answered';
-                  } else if (type == 1) {
+                  if (type == 2 || type == 1) {
                     _detectedCallStatus = duration > 0 ? 'Answered' : 'Not Answered';
                   } else {
                     _detectedCallStatus = 'Missed';
@@ -157,18 +216,51 @@ class _DirectCallScreenState extends State<DirectCallScreen>
     } catch (e) {
       print('DirectCall detect outcome error: $e');
     }
+    if (!mounted) return;
     setState(() {
       _detectedCallStatus = _callDurationSeconds > 10 ? 'Answered' : 'Not Answered';
     });
   }
 
   Future<void> _dialNumber() async {
-    final phone = _phoneController.text.trim();
-    if (phone.length < 7) {
+    final rawPhone = _phoneController.text.trim();
+    final sanitized = normalizeDialablePhoneNumber(rawPhone);
+    if (sanitized.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid phone number.')));
+        const SnackBar(content: Text('Enter a valid phone number with 7 to 15 digits.')));
       return;
     }
+
+    var phonePermissionGranted = false;
+    try {
+      phonePermissionGranted = await Permission.phone.isGranted;
+    } on PlatformException catch (error) {
+      debugPrint('Phone permission status error: ${error.code}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Unable to verify Phone permission. Open app settings and try again.')),
+        );
+      }
+      return;
+    }
+
+    if (_phonePermissionDenied || !phonePermissionGranted) {
+      await _initCallListener();
+      if (!mounted) return;
+      if (_phonePermissionDenied) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Phone permission is required to place calls.'),
+            action: SnackBarAction(
+              label: 'Settings',
+              onPressed: () => openAppSettings(),
+            ),
+          ),
+        );
+        return;
+      }
+    }
+
     setState(() {
       _isDialing = true;
       _isCallActive = false;
@@ -181,28 +273,31 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       _followUpDate = null;
     });
     _callStartTimestamp = DateTime.now().millisecondsSinceEpoch;
+    _pendingSaveRequestId = ApiService.generateClientRequestId();
     _recordedFilePath = null;
     try {
-      await _recordingService.startRecording();
+      if (await Permission.microphone.isGranted) {
+        await _recordingService.startRecording();
+      }
     } catch (_) {}
-    final launched = await _callService.dialNumber(phone);
+    final launched = await _callService.dialNumber(sanitized);
     if (!launched) {
       try {
         await _recordingService.stopRecording();
       } catch (_) {}
+      if (!mounted) return;
       setState(() => _isDialing = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Failed to open dialer. Check permissions.')));
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open dialer. Please check Phone permission and SIM settings.')));
     }
   }
 
   Future<void> _saveFeedback() async {
-    final phone = _phoneController.text.trim();
+    if (_isSaving) return;
+    final phone = normalizeDialablePhoneNumber(_phoneController.text);
     if (phone.isEmpty) return;
 
-    setState(() {});
+    setState(() => _isSaving = true);
     final result = await ApiService.submitDirectCallLog(
       phoneNumber: phone,
       callStatus: _detectedCallStatus,
@@ -212,9 +307,11 @@ class _DirectCallScreenState extends State<DirectCallScreen>
       feedback: _feedbackController.text.trim(),
       followUpDate: _followUpDate?.toIso8601String(),
       recordingPath: _recordedFilePath,
+      clientRequestId: _pendingSaveRequestId,
     );
 
     if (!mounted) return;
+    setState(() => _isSaving = false);
     if (result['success'] == true) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -228,6 +325,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
         _callOutcome = 'Not Interested';
         _followUpDate = null;
         _callDurationSeconds = 0;
+        _pendingSaveRequestId = null;
       });
       _loadTodayStats();
     } else {
@@ -361,7 +459,41 @@ class _DirectCallScreenState extends State<DirectCallScreen>
           _buildStatsRow(isDark, cardColor, textColor),
           SizedBox(height: layout.scale(18, 24)),
 
-          if (!_showPostCallForm) ...[
+              if (_phonePermissionDenied || _callLogPermissionDenied || _permissionError != null)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF3C7),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFF59E0B)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _permissionError ??
+                            (_phonePermissionDenied
+                                ? 'Phone permission is required to place calls.'
+                                : 'Call log permission is off. Call outcomes may need to be corrected manually.'),
+                        style: const TextStyle(color: Color(0xFF92400E), fontSize: 13),
+                      ),
+                      if (_phonePermissionDenied)
+                        TextButton(
+                          onPressed: () => openAppSettings(),
+                          child: const Text('Open app settings'),
+                        ),
+                      if (_callLogPermissionDenied && !_phonePermissionDenied)
+                        TextButton(
+                          onPressed: _initCallListener,
+                          child: const Text('Request call log permission'),
+                        ),
+                    ],
+                  ),
+                ),
+
+              if (!_showPostCallForm) ...[
             _buildPhoneInput(isDark, cardColor, textColor),
             SizedBox(height: layout.scale(16, 20)),
             _buildDialPad(isDark, cardColor, textColor),
@@ -506,6 +638,12 @@ class _DirectCallScreenState extends State<DirectCallScreen>
         const SizedBox(height: 8),
         Text(_isDialing ? 'Dialing…' : 'On Call — ${_formatDuration(_callDurationSeconds)}',
           style: TextStyle(color: const Color(0xFF10B981), fontWeight: FontWeight.bold, fontSize: layout.scale(13, 14))),
+        const SizedBox(height: 6),
+        TextButton.icon(
+          onPressed: _onCallDisconnected,
+          icon: const Icon(Icons.call_end, size: 16, color: Colors.redAccent),
+          label: const Text('End & Log Call', style: TextStyle(color: Colors.redAccent, fontSize: 12)),
+        ),
       ]);
     }
 
@@ -616,7 +754,7 @@ class _DirectCallScreenState extends State<DirectCallScreen>
 
           // Call Status dropdown
           DropdownButtonFormField<String>(
-            value: _detectedCallStatus,
+            value: _callStatuses.contains(_detectedCallStatus) ? _detectedCallStatus : 'Not Answered',
             decoration: field('Call Status', Icons.info_outline),
             dropdownColor: cardColor,
             style: TextStyle(color: textColor, fontSize: 14),
@@ -922,4 +1060,3 @@ class _DirectCallScreenState extends State<DirectCallScreen>
     }
   }
 }
-

@@ -24,11 +24,13 @@ CREATE TABLE IF NOT EXISTS salary_plans (
   below_target_policy VARCHAR(30) NOT NULL DEFAULT 'pro_rata', -- pro_rata | full_base | hold_for_review
   min_call_seconds INTEGER NOT NULL DEFAULT 1,
   max_incentive NUMERIC(12,2) DEFAULT NULL,
+  incentives_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE salary_plans ADD COLUMN IF NOT EXISTS incentives_enabled BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- 3. Incentive Rules attached to a Salary Plan
 CREATE TABLE IF NOT EXISTS incentive_rules (

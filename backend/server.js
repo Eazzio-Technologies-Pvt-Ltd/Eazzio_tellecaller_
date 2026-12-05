@@ -6,6 +6,7 @@ const fs = require('fs');
 const db = require('./config/database');
 
 require('dotenv').config();
+const { JWT_SECRET } = require('./config/auth');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -19,7 +20,6 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 const jwt = require('jsonwebtoken');
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_eazzio_telecaller_system_2026';
 
 // Tenant DB Selection Middleware
 app.use((req, res, next) => {

@@ -210,7 +210,7 @@ class MainActivity: FlutterActivity() {
                                     break
                                 }
                             }
-                            if (targetAccountHandle == null && slotIndex < phoneAccounts.size) {
+                            if (targetAccountHandle == null && slotIndex in 0 until phoneAccounts.size) {
                                 targetAccountHandle = phoneAccounts[slotIndex]
                             }
                         }
@@ -265,7 +265,7 @@ class MainActivity: FlutterActivity() {
                         val dateIndex = cursor.getColumnIndex(android.provider.CallLog.Calls.DATE)
                         
                         do {
-                            val number = if (numberIndex != -1) cursor.getString(numberIndex) else ""
+                            val number = if (numberIndex != -1) (cursor.getString(numberIndex) ?: "") else ""
                             val duration = if (durationIndex != -1) cursor.getInt(durationIndex) else 0
                             val type = if (typeIndex != -1) cursor.getInt(typeIndex) else 0
                             val date = if (dateIndex != -1) cursor.getLong(dateIndex) else 0L

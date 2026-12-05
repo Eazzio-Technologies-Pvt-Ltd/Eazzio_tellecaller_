@@ -18,3 +18,27 @@ String normalizePhoneNumber(String? raw) {
   }
   return digits;
 }
+
+/// Removes common display formatting while preserving an international prefix.
+/// Returns an empty string when the input is not a dialable phone number.
+String normalizeDialablePhoneNumber(String? raw) {
+  if (raw == null) return '';
+  final value = raw.trim();
+  if (value.isEmpty || !RegExp(r'^[+0-9()\s.-]+$').hasMatch(value)) return '';
+
+  final hasInternationalPrefix = value.startsWith('+');
+  var digits = value.replaceAll(RegExp(r'\D'), '');
+  if (digits.startsWith('00')) {
+    digits = digits.substring(2);
+  } else if (!hasInternationalPrefix &&
+      digits.length == 11 &&
+      digits.startsWith('0')) {
+    digits = digits.substring(1);
+  }
+
+  if (digits.length < 7 || digits.length > 15) return '';
+  if (hasInternationalPrefix || (!value.startsWith('+') && digits.length == 12 && digits.startsWith('91'))) {
+    return '+$digits';
+  }
+  return digits;
+}

@@ -189,10 +189,43 @@ const StatBox = ({ icon, label, value, color, padding, valueSize, labelSize, sty
   </div>
 );
 
+const sortCallersDeterministically = (list, sortKey = 'name') => {
+  const arr = [...(list || [])];
+  arr.sort((a, b) => {
+    if (sortKey === 'status') {
+      const rank = { calling: 0, online: 1, break: 2, offline: 3 };
+      const diff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+      if (diff !== 0) return diff;
+    } else if (sortKey === 'talk_time') {
+      const diff = (Number(b.calling_time) || 0) - (Number(a.calling_time) || 0);
+      if (diff !== 0) return diff;
+    } else if (sortKey === 'calls') {
+      const diff = (Number(b.connected_count) || 0) - (Number(a.connected_count) || 0);
+      if (diff !== 0) return diff;
+    }
+    const nameCmp = String(a.name || '').localeCompare(String(b.name || ''));
+    if (nameCmp !== 0) return nameCmp;
+    return (Number(a.id) || 0) - (Number(b.id) || 0);
+  });
+  return arr;
+};
+
+const mergeCallerUpdates = (current, incoming) => {
+  if (current.length === 0) return incoming;
+  const incomingById = new Map(incoming.map((caller) => [String(caller.id), caller]));
+  const currentIds = new Set(current.map((caller) => String(caller.id)));
+  const updatedInPlace = current
+    .filter((caller) => incomingById.has(String(caller.id)))
+    .map((caller) => incomingById.get(String(caller.id)));
+  const addedCallers = incoming.filter((caller) => !currentIds.has(String(caller.id)));
+  return [...updatedInPlace, ...addedCallers];
+};
+
 // ── Main MonitorGrid page ─────────────────────────────────────────────────────
 const MonitorGrid = () => {
   const [callers, setCallers]     = useState([]);
   const [gridSize, setGridSize]   = useState(2);
+  const [sortBy, setSortBy]       = useState('name');
   const [loading, setLoading]     = useState(true);
   const [lastRefresh, setLastRefresh] = useState(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -201,6 +234,7 @@ const MonitorGrid = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const intervalRef = useRef(null);
   const containerRef = useRef(null);
+  const sortByRef = useRef(sortBy);
 
   // Clamp/reset page if it goes out of bounds when grid size or callers change
   useEffect(() => {
@@ -218,8 +252,11 @@ const MonitorGrid = () => {
       });
       if (res.ok) {
         const data = await res.json();
-        setCallers(data.callers || []);
+        const sortedCallers = sortCallersDeterministically(data.callers || [], sortByRef.current);
+        setCallers((current) => mergeCallerUpdates(current, sortedCallers));
         setLastRefresh(new Date());
+      } else {
+        console.error(`MonitorGrid fetch failed with status ${res.status}.`);
       }
     } catch (e) {
       console.error('MonitorGrid fetch error:', e);
@@ -229,8 +266,33 @@ const MonitorGrid = () => {
   };
 
   useEffect(() => {
+    const loadDefaultGrid = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/auth/admin-monitor-settings`, {
+          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+        });
+        if (!res.ok) throw new Error(`Request failed with status ${res.status}.`);
+        if (res.ok) {
+          const settings = await res.json();
+          if ([1, 2, 3, 4].includes(Number(settings.defaultGridSize))) {
+            setGridSize(Number(settings.defaultGridSize));
+          }
+          if (['name', 'status', 'talk_time', 'calls'].includes(settings.defaultGridSort)) {
+            setSortBy(settings.defaultGridSort);
+          }
+        }
+      } catch (error) {
+        console.error('Monitor grid settings fetch error:', error);
+      }
+    };
+    loadDefaultGrid();
     fetchCallers();
   }, []);
+
+  useEffect(() => {
+    sortByRef.current = sortBy;
+    setCallers((prev) => sortCallersDeterministically(prev, sortBy));
+  }, [sortBy]);
 
   useEffect(() => {
     if (autoRefresh) {

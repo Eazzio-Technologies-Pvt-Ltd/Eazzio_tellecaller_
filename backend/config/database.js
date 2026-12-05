@@ -134,6 +134,16 @@ async function initializeSchema() {
       created_at ${timestampType}
     )`,
 
+    `CREATE TABLE IF NOT EXISTS admin_monitor_settings (
+      id ${serialType},
+      admin_id INTEGER NOT NULL,
+      company_reg_num VARCHAR(100) NOT NULL DEFAULT '',
+      grid_size INTEGER NOT NULL DEFAULT 2,
+      sort_by VARCHAR(30) NOT NULL DEFAULT 'name',
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT admin_monitor_settings_admin_company_key UNIQUE (admin_id, company_reg_num)
+    )`,
+
     // Users table
     `CREATE TABLE IF NOT EXISTS users (
       id ${serialType},
@@ -187,6 +197,7 @@ async function initializeSchema() {
       feedback ${textType},
       recording_url ${textType},
       calling_source VARCHAR(30) DEFAULT 'company_lead',
+      client_request_id VARCHAR(100) DEFAULT NULL,
       called_at ${timestampType}
     )`,
 
@@ -267,6 +278,8 @@ async function initializeSchema() {
       feedback ${textType},
       follow_up_date TIMESTAMP DEFAULT NULL,
       calling_source VARCHAR(30) DEFAULT 'calling_pad',
+      recording_url ${textType},
+      client_request_id VARCHAR(100) DEFAULT NULL,
       called_at ${timestampType}
     )`,
 
@@ -385,6 +398,8 @@ async function initializeSchema() {
 
   // Create indexes and run salary/incentive migration on public schema
   const publicIndexes = [
+    'CREATE UNIQUE INDEX IF NOT EXISTS uq_call_logs_telecaller_request ON call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS uq_direct_call_logs_telecaller_request ON direct_call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL',
     'CREATE INDEX IF NOT EXISTS idx_work_sessions_user_date ON work_sessions(telecaller_id, date)',
     'CREATE INDEX IF NOT EXISTS idx_app_usage_user_date ON app_usage_intervals(telecaller_id, date)',
     'CREATE INDEX IF NOT EXISTS idx_synced_calls_user_date ON synced_call_logs(telecaller_id, date)',
@@ -448,7 +463,9 @@ async function initializeSchema() {
     "ALTER TABLE companies ADD COLUMN IF NOT EXISTS allowed_work_apps TEXT DEFAULT '[\"com.google.android.dialer\",\"com.android.dialer\",\"com.samsung.android.dialer\",\"com.whatsapp.w4b\"]'",
     "ALTER TABLE companies ADD COLUMN IF NOT EXISTS target_calling_efficiency INTEGER DEFAULT 50",
     "ALTER TABLE companies ADD COLUMN IF NOT EXISTS target_talk_time_utilisation INTEGER DEFAULT 40",
-    "ALTER TABLE companies ADD COLUMN IF NOT EXISTS target_conversion INTEGER DEFAULT 15"
+    "ALTER TABLE companies ADD COLUMN IF NOT EXISTS target_conversion INTEGER DEFAULT 15",
+    "ALTER TABLE companies ADD COLUMN IF NOT EXISTS default_grid_size INTEGER DEFAULT 2",
+    "ALTER TABLE companies ADD COLUMN IF NOT EXISTS default_grid_sort VARCHAR(30) DEFAULT 'name'"
   ];
   for (const colSql of companySettingCols) {
     try { await queryMain(colSql); } catch (_) {}
@@ -573,6 +590,12 @@ async function initializeSchema() {
     try { await queryMain('ALTER TABLE contacts ADD COLUMN IF NOT EXISTS response_3 TEXT DEFAULT NULL'); } catch(e){}
 
     try { await queryMain('ALTER TABLE telecaller_sessions ADD COLUMN IF NOT EXISTS whatsapp_messages_count INTEGER DEFAULT 0'); } catch(e){}
+    try { await queryMain('ALTER TABLE users ADD COLUMN IF NOT EXISTS salary NUMERIC(12,2) DEFAULT NULL'); } catch(e) { console.error('Unable to add users.salary:', e.message); }
+    try { await queryMain('ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(100) DEFAULT NULL'); } catch(e) { console.error('Unable to add call_logs.client_request_id:', e.message); }
+    try { await queryMain('ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS recording_url TEXT'); } catch(e) { console.error('Unable to add direct_call_logs.recording_url:', e.message); }
+    try { await queryMain('ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(100) DEFAULT NULL'); } catch(e) { console.error('Unable to add direct_call_logs.client_request_id:', e.message); }
+    try { await queryMain('CREATE UNIQUE INDEX IF NOT EXISTS uq_call_logs_telecaller_request ON call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL'); } catch(e) { console.error('Unable to create call log idempotency index:', e.message); }
+    try { await queryMain('CREATE UNIQUE INDEX IF NOT EXISTS uq_direct_call_logs_telecaller_request ON direct_call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL'); } catch(e) { console.error('Unable to create direct call idempotency index:', e.message); }
 
     console.log('Migrated public contacts and companies tables.');
 
@@ -656,6 +679,12 @@ async function initializeSchema() {
           try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS calling_source VARCHAR(30) DEFAULT 'calling_pad'`); } catch(e){}
           // Add recording_url column to direct_call_logs (migration)
           try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS recording_url TEXT`); } catch(e){}
+          // Add client_request_id for idempotent call saves & salary column for telecallers
+          try { await client.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(100) DEFAULT NULL`); } catch(e) { console.error('Unable to add tenant call_logs.client_request_id:', e.message); }
+          try { await client.query(`ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(100) DEFAULT NULL`); } catch(e) { console.error('Unable to add tenant direct_call_logs.client_request_id:', e.message); }
+          try { await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_call_logs_telecaller_request ON call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL`); } catch(e) { console.error('Unable to create tenant call log idempotency index:', e.message); }
+          try { await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_direct_call_logs_telecaller_request ON direct_call_logs (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL`); } catch(e) { console.error('Unable to create tenant direct call idempotency index:', e.message); }
+          try { await client.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS salary NUMERIC(12,2) DEFAULT NULL`); } catch(e) { console.error('Unable to add tenant users.salary:', e.message); }
           // Backfill historical call_logs telecaller_id only where contact has a reliable assigned_to
           try {
             await client.query(`
@@ -842,7 +871,8 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         plain_password VARCHAR(255),
         current_token TEXT,
         profile_photo ${textType} DEFAULT NULL,
-        is_active BOOLEAN DEFAULT TRUE
+        is_active BOOLEAN DEFAULT TRUE,
+        salary NUMERIC(12,2) DEFAULT NULL
       )`,
 
       // Campaigns table
@@ -885,6 +915,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         feedback ${textType},
         recording_url ${textType},
         calling_source VARCHAR(30) DEFAULT 'company_lead',
+        client_request_id VARCHAR(100) DEFAULT NULL,
         called_at ${timestampType}
       )`,
 
@@ -952,6 +983,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         follow_up_date TIMESTAMP DEFAULT NULL,
         calling_source VARCHAR(30) DEFAULT 'calling_pad',
         recording_url ${textType},
+        client_request_id VARCHAR(100) DEFAULT NULL,
         called_at ${timestampType}
       )`,
 

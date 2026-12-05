@@ -36,6 +36,15 @@ class ApiService {
     return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
+  static String generateClientRequestId() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+
   static Future<String> getOrCreateDeviceUid() async {
     if (_deviceUid != null && _deviceUid!.isNotEmpty) return _deviceUid!;
     _deviceUid = await _secureStorage.read(key: _kDeviceUidKey);
@@ -107,9 +116,11 @@ class ApiService {
     );
   }
 
+  static DateTime? _lastRefreshAt;
+
   /// Single-flight refresh lock: queues concurrent 401s so only one refresh runs.
   /// Returns true if a new access token was obtained, false if offline/error or rejected.
-  /// Only calls forceLogout() when the server explicitly rejects the refresh token (401/403).
+  /// Only calls forceLogout() when the server explicitly rejects the refresh token (401).
   static Future<bool> refreshAccessToken() async {
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
@@ -121,47 +132,76 @@ class ApiService {
     try {
       final rt = _refreshToken ?? await _secureStorage.read(key: _kRefreshTokenKey);
       if (rt == null || rt.isEmpty) {
-        // Legacy session without refresh token: cannot refresh
         await forceLogout();
         completer.complete(false);
         return false;
       }
 
-      final response = await http.post(
-        Uri.parse('$_baseUrl/api/auth/refresh'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'refreshToken': rt, 'clientType': 'mobile'}),
-      ).timeout(const Duration(seconds: 20));
+      for (int attempt = 0; attempt < 3; attempt++) {
+        try {
+          final response = await http.post(
+            Uri.parse('$_baseUrl/api/auth/refresh'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({'refreshToken': rt, 'clientType': 'mobile'}),
+          ).timeout(const Duration(seconds: 60));
 
-      if (response.statusCode == 200) {
-        final Map<String, dynamic> data = jsonDecode(response.body);
-        final newToken = data['token'] as String?;
-        final newRefresh = data['refreshToken'] as String?;
-        if (newToken != null && newToken.isNotEmpty) {
-          _token = newToken;
-          await _secureStorage.write(key: _kAccessTokenKey, value: newToken);
-          if (newRefresh != null && newRefresh.isNotEmpty) {
-            _refreshToken = newRefresh;
-            await _secureStorage.write(key: _kRefreshTokenKey, value: newRefresh);
+          if (response.statusCode == 200) {
+            final Map<String, dynamic> data = jsonDecode(response.body);
+            final newToken = data['token'] as String?;
+            final newRefresh = data['refreshToken'] as String?;
+            if (newToken != null && newToken.isNotEmpty) {
+              _token = newToken;
+              _lastRefreshAt = DateTime.now();
+              await _secureStorage.write(key: _kAccessTokenKey, value: newToken);
+              if (newRefresh != null && newRefresh.isNotEmpty) {
+                _refreshToken = newRefresh;
+                await _secureStorage.write(key: _kRefreshTokenKey, value: newRefresh);
+              }
+              completer.complete(true);
+              return true;
+            }
           }
-          completer.complete(true);
-          return true;
+
+          if (response.statusCode == 409) {
+            // Token was just rotated in a concurrent request; wait briefly and retry
+            await Future.delayed(const Duration(milliseconds: 400));
+            final latestRt = await _secureStorage.read(key: _kRefreshTokenKey);
+            if (latestRt != null && latestRt != rt && _token != null) {
+              completer.complete(true);
+              return true;
+            }
+            continue;
+          }
+
+          if (response.statusCode >= 500) {
+            if (attempt < 2) {
+              await Future.delayed(Duration(milliseconds: 800 * (attempt + 1)));
+              continue;
+            }
+            completer.complete(false);
+            return false;
+          }
+
+          if (response.statusCode == 401) {
+            await forceLogout();
+            completer.complete(false);
+            return false;
+          }
+
+          // 403 (e.g. subscription_expired) or other non-401: do NOT log the user out
+          completer.complete(false);
+          return false;
+        } catch (e) {
+          if (attempt < 2) {
+            await Future.delayed(Duration(milliseconds: 800 * (attempt + 1)));
+            continue;
+          }
+          debugPrint('[ApiService] Token refresh skipped (network/offline): $e');
+          completer.complete(false);
+          return false;
         }
       }
 
-      if (response.statusCode == 401) {
-        // Refresh token rejected, expired, revoked, or user deactivated
-        await forceLogout();
-        completer.complete(false);
-        return false;
-      }
-
-      // 403 (e.g. subscription_expired) or 5xx: do NOT log the user out
-      completer.complete(false);
-      return false;
-    } catch (e) {
-      // Offline / timeout / network error: NEVER log the user out
-      print('[ApiService] Token refresh skipped (network/offline): $e');
       completer.complete(false);
       return false;
     } finally {
@@ -175,8 +215,17 @@ class ApiService {
     if (_token == null && _refreshToken != null) {
       await refreshAccessToken();
     }
-    var response = await requestFn(_token ?? '');
+    final usedToken = _token ?? '';
+    var response = await requestFn(usedToken);
     if (response.statusCode == 401) {
+      // If another concurrent call just refreshed the token, retry with the new token first
+      if (_token != null &&
+          _token != usedToken &&
+          _lastRefreshAt != null &&
+          DateTime.now().difference(_lastRefreshAt!).inSeconds < 15) {
+        response = await requestFn(_token!);
+        if (response.statusCode != 401) return response;
+      }
       final refreshed = await refreshAccessToken();
       if (refreshed && _token != null) {
         response = await requestFn(_token!);
@@ -185,7 +234,7 @@ class ApiService {
     return response;
   }
 
-  static Future<http.Response> _getWithAuth(
+  static Future<http.Response> _getWithAuthOnce(
     Uri uri, {
     Duration timeout = const Duration(seconds: 60),
   }) {
@@ -193,6 +242,26 @@ class ApiService {
           uri,
           headers: {'Authorization': 'Bearer $tok'},
         ).timeout(timeout));
+  }
+
+  static Future<http.Response> _getWithAuth(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final response = await _getWithAuthOnce(uri, timeout: timeout);
+        if (response.statusCode < 500 || attempt == 2) return response;
+      } on TimeoutException {
+        if (attempt == 2) rethrow;
+      } on SocketException {
+        if (attempt == 2) rethrow;
+      } on http.ClientException {
+        if (attempt == 2) rethrow;
+      }
+      await Future.delayed(Duration(milliseconds: 800 * (attempt + 1)));
+    }
+    throw StateError('GET retry loop completed unexpectedly.');
   }
 
   static Future<http.Response> _postWithAuth(
@@ -237,14 +306,23 @@ class ApiService {
 
   static Future<http.StreamedResponse> _sendMultipartWithAuth(
     Future<http.MultipartRequest> Function(String token) buildRequest, {
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = const Duration(seconds: 60),
   }) async {
     if (_token == null && _refreshToken != null) {
       await refreshAccessToken();
     }
-    var req = await buildRequest(_token ?? '');
+    final usedToken = _token ?? '';
+    var req = await buildRequest(usedToken);
     var res = await req.send().timeout(timeout);
     if (res.statusCode == 401) {
+      if (_token != null &&
+          _token != usedToken &&
+          _lastRefreshAt != null &&
+          DateTime.now().difference(_lastRefreshAt!).inSeconds < 15) {
+        req = await buildRequest(_token!);
+        res = await req.send().timeout(timeout);
+        if (res.statusCode != 401) return res;
+      }
       final refreshed = await refreshAccessToken();
       if (refreshed && _token != null) {
         req = await buildRequest(_token!);
@@ -252,6 +330,30 @@ class ApiService {
       }
     }
     return res;
+  }
+
+  static Future<http.StreamedResponse> _sendMultipartWithTransientRetry(
+    Future<http.MultipartRequest> Function(String token) buildRequest, {
+    Duration timeout = const Duration(seconds: 120),
+  }) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        final response = await _sendMultipartWithAuth(
+          buildRequest,
+          timeout: timeout,
+        );
+        if (response.statusCode < 500 || attempt == 2) return response;
+        await response.stream.drain<void>();
+      } on TimeoutException {
+        if (attempt == 2) rethrow;
+      } on SocketException {
+        if (attempt == 2) rethrow;
+      } on http.ClientException {
+        if (attempt == 2) rethrow;
+      }
+      await Future.delayed(Duration(milliseconds: 800 * (attempt + 1)));
+    }
+    throw StateError('Multipart retry loop completed unexpectedly.');
   }
 
   // User Auth - Login
@@ -417,10 +519,12 @@ class ApiService {
     required String? recordingPath,
     String? calledAt,
     String? callingSource, // 'own_lead' | 'company_lead' | 'calling_pad'
+    String? clientRequestId,
   }) async {
     if (!isAuthenticated) return false;
+    final reqId = clientRequestId ?? generateClientRequestId();
     try {
-      var response = await _sendMultipartWithAuth((tok) async {
+      var response = await _sendMultipartWithTransientRetry((tok) async {
         var request = http.MultipartRequest(
           'POST',
           Uri.parse('$_baseUrl/api/call-logs'),
@@ -430,6 +534,7 @@ class ApiService {
         request.fields['callStatus'] = callStatus;
         request.fields['duration'] = duration.toString();
         request.fields['feedback'] = feedback;
+        request.fields['clientRequestId'] = reqId;
         if (followUpDate != null) {
           request.fields['followUpDate'] = followUpDate;
         }
@@ -453,9 +558,11 @@ class ApiService {
         }
         return request;
       });
-      if (response.statusCode == 201) {
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        await response.stream.drain<void>();
         return true;
       }
+      await response.stream.drain<void>();
       return false;
     } catch (e) {
       print('Error uploading call log: $e');
@@ -1048,10 +1155,12 @@ class ApiService {
     String? feedback,
     String? followUpDate,
     String? recordingPath,
+    String? clientRequestId,
   }) async {
     if (!isAuthenticated) return {'success': false, 'error': 'Not authenticated'};
+    final reqId = clientRequestId ?? generateClientRequestId();
     try {
-      final streamed = await _sendMultipartWithAuth((tok) async {
+      final streamed = await _sendMultipartWithTransientRetry((tok) async {
         final request = http.MultipartRequest(
           'POST',
           Uri.parse('$_baseUrl/api/direct-calls'),
@@ -1061,6 +1170,7 @@ class ApiService {
         request.fields['callStatus'] = callStatus;
         request.fields['callOutcome'] = callOutcome;
         request.fields['duration'] = duration.toString();
+        request.fields['clientRequestId'] = reqId;
         if (customerName != null && customerName.isNotEmpty) {
           request.fields['customerName'] = customerName;
         }
@@ -1083,16 +1193,20 @@ class ApiService {
           }
         }
         return request;
-      }, timeout: const Duration(seconds: 60));
-      final responseBody = await streamed.stream.bytesToString();
-      final Map<String, dynamic> data = jsonDecode(responseBody);
-      if (streamed.statusCode == 201) {
+      }, timeout: const Duration(seconds: 120));
+      final responseBody = await streamed.stream.bytesToString().timeout(const Duration(seconds: 20));
+      Map<String, dynamic> data = {};
+      try {
+        final decoded = jsonDecode(responseBody);
+        if (decoded is Map<String, dynamic>) data = decoded;
+      } catch (_) {}
+      if (streamed.statusCode == 200 || streamed.statusCode == 201) {
         return {'success': true, 'data': data};
       } else {
-        return {'success': false, 'error': data['error'] ?? 'Failed to save call log'};
+        return {'success': false, 'error': data['error'] ?? 'Failed to save call log (${streamed.statusCode})'};
       }
     } catch (e) {
-      return {'success': false, 'error': 'Connection error: $e'};
+      return {'success': false, 'error': 'Unable to save call log right now. Please try again.'};
     }
   }
 
@@ -1277,4 +1391,3 @@ class ApiService {
     return null;
   }
 }
-

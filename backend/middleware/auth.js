@@ -1,7 +1,6 @@
 const jwt = require('jsonwebtoken');
 const db = require('../config/database');
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_eazzio_telecaller_system_2026';
+const { JWT_SECRET, isSingleSessionEnabled } = require('../config/auth');
 
 module.exports = (roles = []) => {
   // If role is passed as a string, convert to array
@@ -47,7 +46,7 @@ module.exports = (roles = []) => {
           return res.status(401).json({ error: 'user_deactivated', message: 'Your account has been deactivated.' });
         }
         const currentToken = userRow.current_token;
-        if (currentToken && currentToken !== token) {
+        if (isSingleSessionEnabled() && currentToken && currentToken !== token) {
           return res.status(401).json({ error: 'multiple_logins', message: 'You have logged in on another device.' });
         }
         if (req.user.deviceId) {
@@ -119,4 +118,3 @@ module.exports = (roles = []) => {
     }
   };
 };
-

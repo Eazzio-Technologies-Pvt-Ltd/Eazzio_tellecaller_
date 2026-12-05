@@ -36,6 +36,7 @@ export default function SalaryPayroll({ token }) {
     belowTargetPolicy: 'pro_rata',
     minCallSeconds: 1,
     maxIncentive: '',
+    incentivesEnabled: true,
     rules: []
   });
 
@@ -109,6 +110,7 @@ export default function SalaryPayroll({ token }) {
       belowTargetPolicy: 'pro_rata',
       minCallSeconds: 1,
       maxIncentive: '',
+      incentivesEnabled: true,
       rules: []
     });
     setShowPlanModal(true);
@@ -130,6 +132,7 @@ export default function SalaryPayroll({ token }) {
       belowTargetPolicy: p.below_target_policy,
       minCallSeconds: Number(p.min_call_seconds || 1),
       maxIncentive: p.max_incentive !== null && p.max_incentive !== undefined ? Number(p.max_incentive) : '',
+      incentivesEnabled: p.incentives_enabled !== false,
       rules: (p.rules || []).map((r) => ({
         ruleType: r.rule_type,
         amount: Number(r.amount),
@@ -437,7 +440,7 @@ export default function SalaryPayroll({ token }) {
                   <div>Targets: {p.target_calling_minutes}m | {p.target_connected_calls} conn | {p.target_efficiency_pct}% eff | {p.target_sales} sales</div>
                   <div>Weights: {p.weight_calling_minutes}/{p.weight_connected_calls}/{p.weight_efficiency}/{p.weight_sales}</div>
                   <div>Below-target: {p.below_target_policy} | Min call: {p.min_call_seconds}s | Max inc: {p.max_incentive ?? 'None'}</div>
-                  <div>Rules: {(p.rules || []).length}</div>
+                  <div>Incentives: {p.incentives_enabled !== false ? `ON (${(p.rules || []).length} rules)` : 'OFF'}</div>
                 </div>
               </div>
             ))}
@@ -591,9 +594,22 @@ export default function SalaryPayroll({ token }) {
                 </select>
               </div>
               <div><label>Min Call Duration (sec)</label><input type="number" min="1" value={planForm.minCallSeconds} onChange={(e) => setPlanForm({ ...planForm, minCallSeconds: e.target.value })} style={{ width: '100%', padding: '8px' }} /></div>
-              <div><label>Max Incentive (₹, optional)</label><input type="number" value={planForm.maxIncentive} onChange={(e) => setPlanForm({ ...planForm, maxIncentive: e.target.value })} style={{ width: '100%', padding: '8px' }} /></div>
+              <div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '20px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={planForm.incentivesEnabled !== false}
+                    onChange={(e) => setPlanForm({ ...planForm, incentivesEnabled: e.target.checked })}
+                  />
+                  <span>Enable Incentives (ON / OFF)</span>
+                </label>
+              </div>
+              {planForm.incentivesEnabled !== false && (
+                <div><label>Max Incentive (₹, optional)</label><input type="number" value={planForm.maxIncentive} onChange={(e) => setPlanForm({ ...planForm, maxIncentive: e.target.value })} style={{ width: '100%', padding: '8px' }} /></div>
+              )}
             </div>
 
+            {planForm.incentivesEnabled !== false && (
             <div style={{ marginBottom: '12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
                 <strong>Incentive Rules</strong>
@@ -614,6 +630,7 @@ export default function SalaryPayroll({ token }) {
                 </div>
               ))}
             </div>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button type="button" onClick={() => setShowPlanModal(false)}>Cancel</button>

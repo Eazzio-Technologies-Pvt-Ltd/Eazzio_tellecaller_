@@ -846,7 +846,7 @@ const CallLogs = ({ user, setActiveTab }) => {
               <thead>
                 <tr>
                   <th>Source &amp; Called At</th>
-                  <th>Campaign</th>
+                  <th>Lead List</th>
                   <th>Lead Name</th>
                   <th>Phone Number</th>
                   <th>Status</th>
@@ -988,7 +988,7 @@ const CallLogs = ({ user, setActiveTab }) => {
                 <div><strong>Call Status:</strong> {(selectedLog.call_status || '-').toUpperCase()}</div>
                 <div><strong>Call Date &amp; Time:</strong> {parseDbDate(selectedLog.called_at).toLocaleString()}</div>
                 <div><strong>Duration:</strong> {isConn ? formatDuration(selectedLog.duration) : '-'}</div>
-                <div><strong>Campaign:</strong> {selectedLog.campaign_name || (selectedLog.calling_source === 'calling_pad' ? 'Direct Call' : '-')}</div>
+                <div><strong>Lead List:</strong> {selectedLog.campaign_name || (selectedLog.calling_source === 'calling_pad' ? 'Direct Call' : '-')}</div>
                 <div><strong>Follow-up Date:</strong> {selectedLog.follow_up_date ? parseDbDate(selectedLog.follow_up_date).toLocaleString() : '-'}</div>
               </div>
               <div style={{ marginTop: '1rem' }}>

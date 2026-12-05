@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:phone_state/phone_state.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:eazzio_telecaller/services/call_sync/phone_normalizer.dart';
 
 class CallService {
   static final CallService _instance = CallService._internal();
@@ -62,10 +64,15 @@ class CallService {
     if (_isListening) return;
 
     try {
-      _phoneStateSubscription = PhoneState.stream.listen((event) {
-        print('Phone State Changed: ${event.status}');
-        _callStateController.add(event.status);
-      });
+      _phoneStateSubscription = PhoneState.stream.listen(
+        (event) {
+          debugPrint('Phone State Changed: ${event.status}');
+          _callStateController.add(event.status);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          debugPrint('Phone state listener error: $error');
+        },
+      );
       _isListening = true;
       print('Phone state listener started.');
     } catch (e) {
@@ -75,13 +82,19 @@ class CallService {
 
   // Dial a phone number using physical SIM dialer
   Future<bool> dialNumber(String phoneNumber) async {
+    final cleanNumber = normalizeDialablePhoneNumber(phoneNumber);
+    if (cleanNumber.isEmpty) {
+      debugPrint('Invalid phone number for dialing: $phoneNumber');
+      return false;
+    }
+
     // Always attempt dialing via the native platform channel (using Intent.ACTION_CALL)
     // to bypass activity-level intent filters (e.g. DIAL/VIEW) and prevent loopback.
     try {
       const channel = MethodChannel('com.eazzio.eazzio_telecaller/app_control');
       print('Dialing using platform channel: slot=$selectedSlotIndex (Subscription: $selectedSubscriptionId)');
       final bool result = await channel.invokeMethod('dialWithSim', {
-        'phoneNumber': phoneNumber,
+        'phoneNumber': cleanNumber,
         'slotIndex': selectedSlotIndex,
         'subscriptionId': selectedSubscriptionId,
       }) ?? false;
@@ -91,7 +104,6 @@ class CallService {
     }
 
     // Fallback: Use standard URL launching if native dialing channel fails
-    final String cleanNumber = phoneNumber.replaceAll(RegExp(r'\s+\b'), '');
     final Uri telUri = Uri(scheme: 'tel', path: cleanNumber);
     
     try {

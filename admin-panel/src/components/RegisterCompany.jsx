@@ -374,7 +374,7 @@ const RegisterCompany = ({ onBack, theme, renewalMode = false, prefillEmail = ''
               <div style={{ fontSize: '0.65rem', fontWeight: '800', textTransform: 'uppercase', color: planType === 'basic' ? '#6366f1' : 'var(--text-secondary)', marginBottom: '2px' }}>Basic Plan</div>
               <span style={{ fontSize: '1.1rem', fontWeight: '900', color: planType === 'basic' ? '#6366f1' : 'var(--text-primary)' }}>₹29</span>
               <span style={{ fontSize: '0.65rem', fontWeight: '700', color: 'var(--text-secondary)' }}>/ seat / year</span>
-              <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '2px', textTransform: 'uppercase' }}>10 Campaigns max</span>
+              <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '2px', textTransform: 'uppercase' }}>10 Lead Lists max</span>
             </div>
 
             {/* Card 2: Starter */}
@@ -391,7 +391,7 @@ const RegisterCompany = ({ onBack, theme, renewalMode = false, prefillEmail = ''
               <div style={{ fontSize: '0.65rem', fontWeight: '800', textTransform: 'uppercase', color: planType === 'starter' ? '#10b981' : 'var(--text-secondary)', marginBottom: '2px' }}>Starter Plan</div>
               <span style={{ fontSize: '1.1rem', fontWeight: '900', color: planType === 'starter' ? '#10b981' : 'var(--text-primary)' }}>₹49</span>
               <span style={{ fontSize: '0.65rem', fontWeight: '700', color: 'var(--text-secondary)' }}>/ seat / year</span>
-              <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '2px', textTransform: 'uppercase' }}>30 Campaigns max</span>
+              <span style={{ fontSize: '0.55rem', color: 'var(--text-muted)', marginTop: '2px', textTransform: 'uppercase' }}>30 Lead Lists max</span>
             </div>
 
             {/* Card 3: Growth */}

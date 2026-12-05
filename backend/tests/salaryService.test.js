@@ -112,3 +112,20 @@ test('Max incentive cap is enforced', () => {
   assert.equal(res.incentiveAmount, 2000);
   assert.equal(res.totalPayable, 17000);
 });
+
+test('Disabled incentives are excluded while base salary remains payable', () => {
+  const res = calculateSalaryFromInputs({
+    plan: { ...basePlan, incentives_enabled: false },
+    rules: baseRules,
+    actualWorkingMinutes: 1200,
+    actualCallingMinutes: 700,
+    actualTotalCalls: 400,
+    actualConnectedCalls: 300,
+    actualApprovedSales: 25
+  });
+  assert.equal(res.targetMet, true);
+  assert.equal(res.basePayable, 15000);
+  assert.equal(res.incentiveAmount, 0);
+  assert.equal(res.totalPayable, 15000);
+  assert.equal(res.breakdown.incentivesEnabled, false);
+});

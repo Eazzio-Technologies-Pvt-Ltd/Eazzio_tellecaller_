@@ -59,6 +59,8 @@ router.post('/razorpay-call-recording-order', authMiddleware('admin'), authContr
 router.post('/enable-call-recording-with-payment', authMiddleware('admin'), authController.enableCallRecordingWithPayment);
 router.get('/company-settings', authMiddleware('admin'), authController.getCompanySettings);
 router.post('/company-settings', authMiddleware('admin'), authController.updateCompanySettings);
+router.get('/admin-monitor-settings', authMiddleware('admin'), authController.getAdminMonitorSettings);
+router.put('/admin-monitor-settings', authMiddleware('admin'), authController.updateAdminMonitorSettings);
 router.post('/increment-whatsapp', authMiddleware(), authController.incrementWhatsappCount);
 
 module.exports = router;

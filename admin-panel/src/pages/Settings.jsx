@@ -14,6 +14,8 @@ const Settings = ({ user }) => {
   const [targetCallingEfficiency, setTargetCallingEfficiency] = useState(50);
   const [targetTalkTimeUtilisation, setTargetTalkTimeUtilisation] = useState(40);
   const [targetConversion, setTargetConversion] = useState(15);
+  const [defaultGridSize, setDefaultGridSize] = useState(2);
+  const [defaultGridSort, setDefaultGridSort] = useState('name');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
@@ -33,6 +35,7 @@ const Settings = ({ user }) => {
           'Authorization': `Bearer ${localStorage.getItem('token')}`
         }
       });
+      if (!res.ok) throw new Error('Failed to load company settings.');
       if (res.ok) {
         const data = await res.json();
         setWorkTime(data.workTimeLimitHours);
@@ -56,7 +59,21 @@ const Settings = ({ user }) => {
 
   useEffect(() => {
     fetchSettings();
+    fetchAdminMonitorSettings().catch((err) => {
+      console.error('Error fetching monitor settings:', err);
+      setMessage({ type: 'error', text: 'Failed to load default monitor settings.' });
+    });
   }, []);
+
+  const fetchAdminMonitorSettings = async () => {
+    const res = await fetch(`${API_BASE_URL}/api/auth/admin-monitor-settings`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+    });
+    if (!res.ok) throw new Error('Failed to load default monitor settings.');
+    const data = await res.json();
+    setDefaultGridSize(Number(data.defaultGridSize) || 2);
+    setDefaultGridSort(data.defaultGridSort || 'name');
+  };
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -83,14 +100,29 @@ const Settings = ({ user }) => {
         })
       });
       if (res.ok) {
-        setMessage({ type: 'success', text: 'Company call limits synced successfully.' });
+        const monitorRes = await fetch(`${API_BASE_URL}/api/auth/admin-monitor-settings`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${localStorage.getItem('token')}`
+          },
+          body: JSON.stringify({
+            defaultGridSize: Number(defaultGridSize),
+            defaultGridSort
+          })
+        });
+        if (!monitorRes.ok) {
+          const monitorData = await monitorRes.json();
+          throw new Error(`Company settings saved, but monitor settings were not: ${monitorData.error || 'request failed.'}`);
+        }
+        setMessage({ type: 'success', text: 'Company settings and your default monitor view were saved.' });
       } else {
         const data = await res.json();
         setMessage({ type: 'error', text: data.error || 'Failed to update settings.' });
       }
     } catch (err) {
       console.error('Error saving settings:', err);
-      setMessage({ type: 'error', text: 'Server error saving settings.' });
+      setMessage({ type: 'error', text: err.message || 'Server error saving settings.' });
     } finally {
       setSaving(false);
     }
@@ -224,6 +256,26 @@ const Settings = ({ user }) => {
               <div>
                 <label style={styles.label}>Conversion Target %</label>
                 <input type="number" min="0" max="100" value={targetConversion} onChange={(e) => setTargetConversion(e.target.value)} style={styles.input} />
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', ...styles.formGroup }}>
+              <div>
+                <label style={styles.label}>Default Monitor Grid</label>
+                <select value={defaultGridSize} onChange={(e) => setDefaultGridSize(Number(e.target.value))} style={styles.input}>
+                  <option value={1}>1×1 (Single)</option>
+                  <option value={2}>2×2 (4 Callers)</option>
+                  <option value={3}>3×3 (9 Callers)</option>
+                  <option value={4}>4×4 (16 Callers)</option>
+                </select>
+              </div>
+              <div>
+                <label style={styles.label}>Default Monitor Sort</label>
+                <select value={defaultGridSort} onChange={(e) => setDefaultGridSort(e.target.value)} style={styles.input}>
+                  <option value="name">Name (A–Z)</option>
+                  <option value="status">Live Status</option>
+                  <option value="talk_time">Talk Time</option>
+                  <option value="calls">Connected Calls</option>
+                </select>
               </div>
             </div>
 

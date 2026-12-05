@@ -5,6 +5,7 @@ import 'package:phone_state/phone_state.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
 import 'package:eazzio_telecaller/services/call_service.dart';
+import 'package:eazzio_telecaller/services/call_sync/phone_normalizer.dart';
 import 'package:eazzio_telecaller/services/recording_service.dart';
 import 'package:eazzio_telecaller/services/telemetry_service.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
@@ -50,6 +51,7 @@ class _CallingScreenState extends State<CallingScreen> {
 
   // Timestamp (epoch ms) when SIM dialing was initiated
   int _callStartTimestamp = 0;
+  String? _pendingCallRequestId;
 
   Timer? _breakUiTimer;
   Timer? _shiftCheckTimer;
@@ -385,7 +387,15 @@ class _CallingScreenState extends State<CallingScreen> {
     if (_activeContacts.isEmpty || _currentIndex >= _activeContacts.length) return;
     
     final contact = _activeContacts[_currentIndex];
-    final String phoneNumber = contact['phone_number'];
+    final phoneNumber = normalizeDialablePhoneNumber(
+      (contact['phone_number'] ?? '').toString(),
+    );
+    if (phoneNumber.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Lead phone number is invalid. Update the lead before calling.')),
+      );
+      return;
+    }
 
     setState(() {
       _isDialing = true;
@@ -401,6 +411,7 @@ class _CallingScreenState extends State<CallingScreen> {
 
     // Record dial timestamp so _detectCallOutcome only matches this new call
     _callStartTimestamp = DateTime.now().millisecondsSinceEpoch;
+    _pendingCallRequestId = ApiService.generateClientRequestId();
 
     // Launch Dialer Intent
     final launched = await _callService.dialNumber(phoneNumber);
@@ -636,7 +647,7 @@ class _CallingScreenState extends State<CallingScreen> {
     if (_selectedTab == 0 && myId != null && contact['added_by'] == myId) {
       callingSource = 'own_lead';
     }
-    ApiService.submitCallLog(
+    final saved = await ApiService.submitCallLog(
       contactId: contact['id'],
       callStatus: callStatus,
       duration: duration,
@@ -644,7 +655,19 @@ class _CallingScreenState extends State<CallingScreen> {
       followUpDate: followUp,
       recordingPath: recordingPath,
       callingSource: callingSource,
+      clientRequestId: _pendingCallRequestId,
     );
+
+    if (!mounted) return;
+    if (!saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not sync call log to server. Please check your connection and retry.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
 
     // Move to next contact or complete daily flow
     setState(() {
@@ -656,6 +679,7 @@ class _CallingScreenState extends State<CallingScreen> {
       _response1Controller.clear();
       _response2Controller.clear();
       _response3Controller.clear();
+      _pendingCallRequestId = null;
     });
 
     if (_currentIndex < _activeContacts.length) {

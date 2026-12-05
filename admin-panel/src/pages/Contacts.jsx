@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import API_BASE_URL from '../config/api';
 import { Upload, User, UserPlus } from 'lucide-react';
 
+const toLeadListMessage = (message) =>
+  String(message || '').replace(/\bcampaigns?\b/gi, 'lead list');
+
 const Contacts = () => {
   const [contacts, setContacts] = useState([]);
   const [campaigns, setCampaigns] = useState([]);
@@ -179,7 +182,7 @@ const Contacts = () => {
     setFormSuccess('');
 
     if (!importCampaignId) {
-      setFormError('Please select a campaign.');
+      setFormError('Please select a lead list.');
       return;
     }
     if (!csvFile) {
@@ -209,7 +212,7 @@ const Contacts = () => {
         throw new Error(data.error || 'Failed to import contacts.');
       }
 
-      setFormSuccess(data.message || 'Contacts imported successfully!');
+      setFormSuccess(toLeadListMessage(data.message || 'Contacts imported successfully!'));
       setCsvFile(null);
       setImportAssignTo('');
       fetchContacts();
@@ -218,7 +221,7 @@ const Contacts = () => {
         setFormSuccess('');
       }, 1500);
     } catch (err) {
-      setFormError(err.message);
+      setFormError(toLeadListMessage(err.message));
     } finally {
       setImporting(false);
     }
@@ -248,7 +251,7 @@ const Contacts = () => {
   const handleConfirmBulkAssignment = async (e) => {
     e.preventDefault();
     if (!bulkCampaignId) {
-      alert('Please select a campaign.');
+      alert('Please select a lead list.');
       return;
     }
 
@@ -267,14 +270,14 @@ const Contacts = () => {
       });
 
       if (response.ok) {
-        alert('Campaign contacts assigned successfully!');
+        alert('Lead list contacts assigned successfully!');
         setIsAssignCampaignModalOpen(false);
         setBulkCampaignId('');
         setBulkTelecallerId('');
         fetchContacts();
       } else {
         const data = await response.json();
-        alert(data.error || 'Failed to assign campaign contacts.');
+        alert(toLeadListMessage(data.error || 'Failed to assign lead list contacts.'));
       }
     } catch (err) {
       console.error(err);
@@ -286,7 +289,7 @@ const Contacts = () => {
 
   const triggerManualAllotment = async () => {
     if (!selectedCampaignFilter) {
-      alert('Please select a campaign filter to allot contacts.');
+      alert('Please select a lead list filter to allot contacts.');
       return;
     }
 
@@ -334,13 +337,13 @@ const Contacts = () => {
       {/* Filtering Row */}
       <div style={styles.filterRow}>
         <div style={styles.filterItem}>
-          <label>Campaign</label>
+          <label>Lead List</label>
           <select 
             value={selectedCampaignFilter}
             onChange={(e) => setSelectedCampaignFilter(e.target.value)}
             style={styles.selectFilter}
           >
-            <option value="">All Campaigns</option>
+            <option value="">All Lead Lists</option>
             {campaigns.map(c => (
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
@@ -403,7 +406,7 @@ const Contacts = () => {
                   <th>Source</th>
                   <th>Name</th>
                   <th>Phone Number</th>
-                  <th>Campaign</th>
+                  <th>Lead List</th>
                   <th>Calling Status</th>
                   <th>Assigned Telecaller</th>
                   <th>Last Dialed At</th>
@@ -489,20 +492,20 @@ const Contacts = () => {
       {isAssignCampaignModalOpen && (
         <div className="modal-overlay">
           <div className="modal-content">
-            <h2>Assign Campaign to Telecaller</h2>
+            <h2>Assign Leads to Telecaller</h2>
             <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
-              Assign all contacts in a selected campaign to a specific telecaller.
+              Assign all contacts in a selected lead list to a specific telecaller.
             </p>
 
             <form onSubmit={handleConfirmBulkAssignment}>
               <div className="form-group">
-                <label>Select Campaign</label>
+                <label>Select Lead List</label>
                 <select 
                   value={bulkCampaignId}
                   onChange={(e) => setBulkCampaignId(e.target.value)}
                   style={{ width: '100%', height: '42px' }}
                 >
-                  <option value="">Choose Campaign...</option>
+                  <option value="">Choose Lead List...</option>
                   {campaigns.map(c => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
@@ -578,7 +581,7 @@ const Contacts = () => {
                 <div style={{ fontWeight: 'bold', fontSize: '0.9rem' }}>{selectedContact.phone_number}</div>
               </div>
               <div>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase' }}>Campaign</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase' }}>Lead List</div>
                 <div style={{ fontSize: '0.9rem' }}>{selectedContact.campaign_name || 'N/A'}</div>
               </div>
               <div>

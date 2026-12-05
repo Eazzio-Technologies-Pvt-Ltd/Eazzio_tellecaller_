@@ -27,8 +27,11 @@ function getTrackingDate(dateInput) {
 
 // Create call log & upload call recording
 exports.createCallLog = async (req, res) => {
-  const { contactId, callStatus, duration, feedback, followUpDate, calledAt, callingSource } = req.body;
+  const reqId = `cl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = Date.now();
+  const { contactId, callStatus, duration, feedback, followUpDate, calledAt, callingSource, clientRequestId } = req.body;
   const userId = req.user.id;
+  const normalizedRequestId = clientRequestId ? String(clientRequestId).trim() || null : null;
 
   // Run call recording cleanup asynchronously to automatically delete recordings older than 1 week
   deleteOldRecordings().catch(err => console.error('[Cleanup] Error in background deleteOldRecordings:', err));
@@ -38,6 +41,22 @@ exports.createCallLog = async (req, res) => {
   }
 
   try {
+    // 0. Idempotency check by clientRequestId
+    if (normalizedRequestId) {
+      const existingReq = await db.query(
+        'SELECT id FROM call_logs WHERE telecaller_id = $1 AND client_request_id = $2 LIMIT 1',
+        [userId, normalizedRequestId]
+      );
+      if (existingReq.rows.length > 0) {
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          id: existingReq.rows[0].id,
+          message: 'Call log already saved.'
+        });
+      }
+    }
+
     // 1. Duplicate check based on contactId and calledAt (within a 5-second window)
     if (calledAt) {
       const targetTime = new Date(calledAt).getTime();
@@ -56,7 +75,7 @@ exports.createCallLog = async (req, res) => {
       }
       
       if (isDuplicate) {
-        return res.status(200).json({ message: 'Call log already synced.' });
+        return res.status(200).json({ success: true, duplicate: true, message: 'Call log already synced.' });
       }
     }
 
@@ -106,52 +125,76 @@ exports.createCallLog = async (req, res) => {
       ? callingSource : 'company_lead';
 
     const insertRes = await db.query(
-      `INSERT INTO call_logs (contact_id, telecaller_id, call_status, duration, feedback, recording_url, called_at, calling_source) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [contactId, userId, callStatus, parseInt(duration || 0), feedback || '', recordingUrl, insertTime, src]
+      `INSERT INTO call_logs (contact_id, telecaller_id, call_status, duration, feedback, recording_url, called_at, calling_source, client_request_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (telecaller_id, client_request_id) WHERE client_request_id IS NOT NULL
+       DO NOTHING
+       RETURNING id`,
+      [contactId, userId, callStatus, parseInt(duration || 0), feedback || '', recordingUrl, insertTime, src, normalizedRequestId]
     );
+    if (insertRes.rows.length === 0 && normalizedRequestId) {
+      const duplicate = await db.query(
+        'SELECT id FROM call_logs WHERE telecaller_id = $1 AND client_request_id = $2 LIMIT 1',
+        [userId, normalizedRequestId]
+      );
+      if (duplicate.rows.length > 0) {
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          id: duplicate.rows[0].id,
+          message: 'Call log already saved.'
+        });
+      }
+      throw new Error('Idempotency conflict occurred without a matching call log.');
+    }
+    const callLogId = insertRes.rows[0]?.id || null;
 
-    // If there is a recording URL, also insert into call_recordings table
-    if (recordingUrl && insertRes.rows.length > 0) {
-      const callLogId = insertRes.rows[0].id;
+    // The call log is the committed result; related updates must not delay its response.
+    setImmediate(async () => {
+      try {
+    // Non-critical side-effects: isolate failures so a committed call log remains successful.
+    if (recordingUrl && callLogId) {
       try {
         await db.query(
           'INSERT INTO call_recordings (call_log_id, recording_url) VALUES ($1, $2)',
           [callLogId, recordingUrl]
         );
       } catch (recErr) {
-        console.error('Error inserting into call_recordings:', recErr.message);
+        console.error(`[createCallLog][${reqId}] call_recordings insert error:`, recErr.message);
       }
     }
 
     // 3. Update contact status & follow up date
-    let contactStatus = 'completed';
-    if (callStatus === 'missed' || callStatus === 'non-connected') {
-      contactStatus = 'missed';
+    try {
+      let contactStatus = 'completed';
+      if (callStatus === 'missed' || callStatus === 'non-connected') {
+        contactStatus = 'missed';
+      }
+
+      let updateSql = 'UPDATE contacts SET status = $1, last_called_at = CURRENT_TIMESTAMP';
+      const params = [contactStatus];
+      let paramIndex = 2;
+
+      if (followUpDate && followUpDate !== 'null' && followUpDate !== '') {
+        updateSql += `, follow_up_date = $${paramIndex}`;
+        params.push(new Date(followUpDate));
+        paramIndex++;
+        params[0] = 'follow_up';
+      }
+
+      if (params[0] === 'follow_up') {
+        updateSql += ', follow_up_started_at = COALESCE(follow_up_started_at, CURRENT_TIMESTAMP)';
+      } else {
+        updateSql += ', follow_up_started_at = NULL';
+      }
+
+      updateSql += ` WHERE id = $${paramIndex}`;
+      params.push(contactId);
+
+      await db.query(updateSql, params);
+    } catch (contactErr) {
+      console.error(`[createCallLog][${reqId}] contact status update error:`, contactErr.message);
     }
-    
-    let updateSql = 'UPDATE contacts SET status = $1, last_called_at = CURRENT_TIMESTAMP';
-    const params = [contactStatus];
-    let paramIndex = 2;
-
-    if (followUpDate && followUpDate !== 'null' && followUpDate !== '') {
-      updateSql += `, follow_up_date = $${paramIndex}`;
-      params.push(new Date(followUpDate));
-      paramIndex++;
-      // If there is a follow_up_date, the contact goes into 'follow_up' status instead of completed/missed
-      params[0] = 'follow_up';
-    }
-
-    if (params[0] === 'follow_up') {
-      updateSql += ', follow_up_started_at = COALESCE(follow_up_started_at, CURRENT_TIMESTAMP)';
-    } else {
-      updateSql += ', follow_up_started_at = NULL';
-    }
-
-    updateSql += ` WHERE id = $${paramIndex}`;
-    params.push(contactId);
-
-    await db.query(updateSql, params);
 
     // Update try_count, last_try_date, and response feedback
     try {
@@ -163,7 +206,6 @@ exports.createCallLog = async (req, res) => {
         let lastTryDate = contactRow.last_try_date ? getTrackingDate(contactRow.last_try_date) : '';
         
         if (lastTryDate !== todayStr) {
-          // New day - reset try count to 1 and clear older response fields
           await db.query(
             "UPDATE contacts SET try_count = 1, last_try_date = CURRENT_DATE, response_1 = $1, response_2 = '', response_3 = '' WHERE id = $2",
             [feedback || '', contactId]
@@ -190,42 +232,52 @@ exports.createCallLog = async (req, res) => {
         }
       }
     } catch (tryErr) {
-      console.error('Error updating contact try count and responses:', tryErr.message);
+      console.error(`[createCallLog][${reqId}] try_count update error:`, tryErr.message);
     }
 
-    // 4. Increment talk time in the call log's day telecaller session
-    const sessionDate = getTrackingDate(calledAt);
-    const sessionCheck = await db.query(
-      'SELECT id FROM telecaller_sessions WHERE telecaller_id = $1 AND date = $2',
-      [userId, sessionDate]
-    );
-    if (sessionCheck.rows.length === 0) {
-      try {
-        await db.query(
-          `INSERT INTO telecaller_sessions (telecaller_id, date, total_calling_time) 
-           VALUES ($1, $2, $3)`,
-          [userId, sessionDate, parseInt(duration || 0)]
-        );
-      } catch (insertErr) {
+    // 4. Increment talk time in the call log's day telecaller session (non-blocking for save response)
+    try {
+      const sessionDate = getTrackingDate(calledAt);
+      const sessionCheck = await db.query(
+        'SELECT id FROM telecaller_sessions WHERE telecaller_id = $1 AND date = $2',
+        [userId, sessionDate]
+      );
+      if (sessionCheck.rows.length === 0) {
+        try {
+          await db.query(
+            `INSERT INTO telecaller_sessions (telecaller_id, date, total_calling_time)
+             VALUES ($1, $2, $3)`,
+            [userId, sessionDate, parseInt(duration || 0)]
+          );
+        } catch (insertErr) {
+          await db.query(
+            `UPDATE telecaller_sessions
+             SET total_calling_time = total_calling_time + $1, last_updated_at = CURRENT_TIMESTAMP
+             WHERE telecaller_id = $2 AND date = $3`,
+            [parseInt(duration || 0), userId, sessionDate]
+          );
+        }
+      } else {
         await db.query(
           `UPDATE telecaller_sessions 
-           SET total_calling_time = total_calling_time + $1, last_updated_at = CURRENT_TIMESTAMP 
+           SET total_calling_time = total_calling_time + $1, last_updated_at = CURRENT_TIMESTAMP
            WHERE telecaller_id = $2 AND date = $3`,
           [parseInt(duration || 0), userId, sessionDate]
         );
       }
-    } else {
-      await db.query(
-        `UPDATE telecaller_sessions 
-         SET total_calling_time = total_calling_time + $1, last_updated_at = CURRENT_TIMESTAMP 
-         WHERE telecaller_id = $2 AND date = $3`,
-        [parseInt(duration || 0), userId, sessionDate]
-      );
+    } catch (sessErr) {
+      console.error(`[createCallLog][${reqId}] telecaller_sessions update error:`, sessErr.message);
     }
 
-    res.status(201).json({ message: 'Call log saved and contact updated successfully.' });
+      } catch (sideEffectError) {
+        console.error(`[createCallLog][${reqId}] userId=${userId} side-effect error:`, sideEffectError.stack || sideEffectError);
+      }
+    });
+
+    console.log(`[createCallLog][${reqId}] userId=${userId} contactId=${contactId} durationMs=${Date.now() - startedAt} status=201`);
+    return res.status(201).json({ success: true, id: callLogId, message: 'Call log saved successfully.' });
   } catch (error) {
-    console.error('Create call log error:', error);
+    console.error(`[createCallLog][${reqId}] userId=${userId} durationMs=${Date.now() - startedAt} error:`, error.stack || error);
     res.status(500).json({ error: 'Server error saving call log.' });
   }
 };
@@ -966,6 +1018,7 @@ exports.getAnalytics = async (req, res) => {
         u.name, 
         u.email, 
         u.status,
+        u.salary,
         GREATEST(COALESCE(ts.working_time, 0), COALESCE(dp.working_time, 0)) as working_time,
         GREATEST(COALESCE(cl.talk_time, 0), COALESCE(lg.talk_time, 0), COALESCE(ts.calling_time, 0), COALESCE(dp.calling_time, 0)) as calling_time,
         COALESCE(ts.idle_time, 0) as idle_time,
@@ -980,6 +1033,7 @@ exports.getAnalytics = async (req, res) => {
       LEFT JOIN (${logsSubquery}) lg ON u.id = lg.telecaller_id
       LEFT JOIN (${dpSubquery}) dp ON u.id = dp.telecaller_id
       WHERE u.role = 'telecaller'
+      ORDER BY u.name ASC, u.id ASC
     `, [activeDate]);
 
     const overviewRow = overview.rows[0] || {};
@@ -1306,5 +1360,3 @@ const deleteOldRecordings = async () => {
     console.error('[Cleanup] Error running recordings auto deletion:', err.message);
   }
 };
-
-

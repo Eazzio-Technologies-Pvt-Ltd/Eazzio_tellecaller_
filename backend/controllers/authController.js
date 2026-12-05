@@ -3,10 +3,11 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const db = require('../config/database');
 const nodemailer = require('nodemailer');
+const { JWT_SECRET, isSingleSessionEnabled } = require('../config/auth');
 
 const ACCESS_TOKEN_EXPIRY = '15m';
 const ACCESS_TOKEN_SECONDS = 15 * 60;
-const REFRESH_TOKEN_DAYS = 90;
+const REFRESH_TOKEN_DAYS = 30;
 const REFRESH_COOKIE_NAME = 'eazzio_refresh_token';
 
 function hashToken(rawToken) {
@@ -131,8 +132,6 @@ function getTrackingDate(dateInput) {
 
 require('dotenv').config();
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_for_eazzio_telecaller_system_2026';
-
 const mailTransporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
   port: parseInt(process.env.SMTP_PORT || '587', 10),
@@ -148,12 +147,26 @@ const mailTransporter = nodemailer.createTransport({
 });
 
 
+// Helper to parse optional non-negative salary
+function parseOptionalSalary(val) {
+  if (val === undefined || val === null || val === '') return { valid: true, value: null };
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) {
+    return { valid: false, error: 'Salary must be a valid non-negative number.' };
+  }
+  return { valid: true, value: Math.round(num * 100) / 100 };
+}
+
 // Register User — enforces telecaller cap for company admins
 exports.register = async (req, res) => {
-  const { name, email, password, role } = req.body;
+  const { name, email, password, role, salary } = req.body;
 
   const userRole = role || 'telecaller';
   const finalPassword = password || (userRole === 'telecaller' ? 'telecaller_nopassword' : '');
+  const salaryCheck = parseOptionalSalary(salary);
+  if (!salaryCheck.valid) {
+    return res.status(400).json({ error: salaryCheck.error });
+  }
 
   if (!name || !email || !finalPassword) {
     return res.status(400).json({ error: 'Please provide name, email/mobile number, and password.' });
@@ -198,13 +211,14 @@ exports.register = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(finalPassword, salt);
 
-    await db.query(
-      'INSERT INTO users (name, email, password_hash, plain_password, role) VALUES ($1, $2, $3, $4, $5)',
-      [name, email, passwordHash, finalPassword, userRole]
+    const insRes = await db.query(
+      'INSERT INTO users (name, email, password_hash, plain_password, role, salary) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, email, role, salary',
+      [name, email, passwordHash, finalPassword, userRole, salaryCheck.value]
     );
 
     res.status(201).json({
-      message: 'User registered successfully.'
+      message: 'User registered successfully.',
+      user: insRes.rows[0]
     });
   } catch (error) {
     console.error('Register error:', error);
@@ -298,6 +312,13 @@ exports.login = async (req, res) => {
       }
 
       // Generate short-lived access token + long-lived rotating refresh token
+      if (isSingleSessionEnabled()) {
+        await revokeUserRefreshTokens({
+          userId: user.id,
+          companyRegNum,
+          role: user.role
+        });
+      }
       const token = signAccessToken({ id: user.id, name: user.name, email: user.email, role: user.role, companyRegNum, deviceId });
       const { rawToken: refreshToken } = await createRefreshTokenRecord({
         userId: user.id,
@@ -354,7 +375,7 @@ exports.login = async (req, res) => {
 
       return res.json({
         token,
-        ...(clientType !== 'web' ? { refreshToken } : {}),
+        refreshToken,
         expiresIn: ACCESS_TOKEN_SECONDS,
         user: {
           id: user.id,
@@ -422,7 +443,7 @@ exports.login = async (req, res) => {
 
     return res.json({
       token,
-      ...(clientType !== 'web' ? { refreshToken } : {}),
+      refreshToken,
       expiresIn: ACCESS_TOKEN_SECONDS,
       user: {
         id: 1,
@@ -570,23 +591,28 @@ exports.registerDemoCompany = async (req, res) => {
     // Provision the isolated database schema
     await db.initializeCompanySchema(regNum, companyName, email, adminPasswordHash, defaultPassword);
 
-    // Generate JWT token for auto-login (non-expiring for permanent login)
-    const token = jwt.sign(
-      { id: 1, name: companyName + ' Admin', email: email, role: 'admin', companyRegNum: regNum },
-      JWT_SECRET,
-      { expiresIn: '3650d' }
-    );
+    const user = {
+      id: 1,
+      name: companyName + ' Admin',
+      email,
+      role: 'admin',
+      companyRegNum: regNum
+    };
+    const token = signAccessToken(user);
+    const { rawToken: refreshToken } = await createRefreshTokenRecord({
+      userId: user.id,
+      companyRegNum: regNum,
+      role: user.role,
+      deviceId: null
+    });
+    setRefreshCookie(res, req, refreshToken);
 
     res.status(201).json({
       success: true,
       token,
-      user: {
-        id: 1,
-        name: companyName + ' Admin',
-        email: email,
-        role: 'admin',
-        companyRegNum: regNum
-      }
+      refreshToken,
+      expiresIn: ACCESS_TOKEN_SECONDS,
+      user
     });
 
   } catch (error) {
@@ -925,7 +951,7 @@ exports.deleteUser = async (req, res) => {
 exports.getTelecallers = async (req, res) => {
   try {
     const result = await db.query(
-      'SELECT id, name, email, plain_password, status, created_at FROM users WHERE role = $1 ORDER BY created_at DESC',
+      'SELECT id, name, email, plain_password, status, salary, created_at FROM users WHERE role = $1 ORDER BY created_at DESC',
       ['telecaller']
     );
     res.json(result.rows);
@@ -989,6 +1015,7 @@ exports.getCompanyTelecallers = async (req, res) => {
           u.id, 
           u.name, 
           u.email, 
+          u.salary,
           u.status, 
           u.created_at,
           COALESCE(cl.connected_count, 0) as connected_count,
@@ -1082,12 +1109,17 @@ exports.registerBulk = async (req, res) => {
       const defaultPass = 'telecaller_nopassword';
       const salt = await bcrypt.genSalt(10);
       const passwordHash = await bcrypt.hash(defaultPass, salt);
+      const itemSalaryCheck = parseOptionalSalary(item.salary);
+      if (!itemSalaryCheck.valid) {
+        errors.push({ email, error: itemSalaryCheck.error });
+        continue;
+      }
 
       await db.query(
-        'INSERT INTO users (name, email, password_hash, plain_password, role) VALUES ($1, $2, $3, $4, $5)',
-        [name, email, passwordHash, defaultPass, 'telecaller']
+        'INSERT INTO users (name, email, password_hash, plain_password, role, salary) VALUES ($1, $2, $3, $4, $5, $6)',
+        [name, email, passwordHash, defaultPass, 'telecaller', itemSalaryCheck.value]
       );
-      registered.push({ name, email });
+      registered.push({ name, email, salary: itemSalaryCheck.value });
       addedCount++;
     }
 
@@ -1110,10 +1142,14 @@ exports.editTelecaller = async (req, res) => {
   }
 
   const { id } = req.params;
-  const { name, email } = req.body; // email is mobile number login ID
+  const { name, email, salary } = req.body; // email is mobile number login ID
 
   if (!name || !email) {
     return res.status(400).json({ error: 'Please provide both name and mobile number.' });
+  }
+  const salaryCheck = parseOptionalSalary(salary);
+  if (!salaryCheck.valid) {
+    return res.status(400).json({ error: salaryCheck.error });
   }
 
   try {
@@ -1124,9 +1160,9 @@ exports.editTelecaller = async (req, res) => {
     }
 
     // Update the telecaller in the tenant database
-    await db.query(
-      'UPDATE users SET name = $1, email = $2 WHERE id = $3',
-      [name, email, id]
+    const updRes = await db.query(
+      'UPDATE users SET name = $1, email = $2, salary = $3 WHERE id = $4 RETURNING id, name, email, salary',
+      [name, email, salaryCheck.value, id]
     );
 
     // Increment edit_count for the company in master DB
@@ -1138,7 +1174,7 @@ exports.editTelecaller = async (req, res) => {
       console.log(`[Database] Incremented edit_count for company: ${req.user.companyRegNum}`);
     }
 
-    res.json({ success: true, message: 'Telecaller details updated successfully.' });
+    res.json({ success: true, message: 'Telecaller details updated successfully.', user: updRes.rows[0] || null });
   } catch (error) {
     console.error('Edit telecaller error:', error);
     res.status(500).json({ error: 'Server error during telecaller update.' });
@@ -1159,7 +1195,7 @@ exports.getCompanyBillingDetails = async (req, res) => {
     const company = compCheck.rows[0];
 
     const telecallersResult = await db.query(
-      "SELECT id, name, email, status, created_at FROM users WHERE role = 'telecaller' ORDER BY created_at DESC"
+      "SELECT id, name, email, salary, status, created_at FROM users WHERE role = 'telecaller' ORDER BY created_at DESC"
     );
 
     res.json({
@@ -1654,18 +1690,29 @@ exports.renewSubscriptionWithPayment = async (req, res) => {
       );
     }
 
-    // 3. Issue a new JWT token (with updated companyRegNum if demo was upgraded)
-    const newToken = jwt.sign(
-      {
-        id: req.user.id,
-        name: req.user.name,
-        email: req.user.email,
-        role: req.user.role,
-        companyRegNum: finalRegNum
-      },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    // 3. Issue a new access token + rotating refresh token (with updated companyRegNum if demo was upgraded)
+    const newPayload = {
+      id: req.user.id,
+      name: req.user.name,
+      email: req.user.email,
+      role: req.user.role,
+      companyRegNum: finalRegNum
+    };
+    const newToken = signAccessToken(newPayload);
+
+    if (isDemo) {
+      await db.queryMain(
+        'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND company_reg_num = $2 AND revoked_at IS NULL',
+        [req.user.id, oldRegNum]
+      );
+    }
+    const { rawToken: newRefreshToken } = await createRefreshTokenRecord({
+      userId: req.user.id,
+      companyRegNum: finalRegNum,
+      role: req.user.role,
+      deviceId: null
+    });
+    setRefreshCookie(res, req, newRefreshToken);
 
     res.json({
       success: true,
@@ -1673,6 +1720,8 @@ exports.renewSubscriptionWithPayment = async (req, res) => {
       subscriptionEnd,
       newRegNum: finalRegNum,
       token: newToken,
+      refreshToken: newRefreshToken,
+      expiresIn: ACCESS_TOKEN_SECONDS,
       message: isDemo
         ? `Demo account successfully upgraded! Your new registration code is ${finalRegNum}.`
         : 'Subscription renewed successfully!'
@@ -1793,12 +1842,16 @@ exports.addExtraTelecallerWithPayment = async (req, res) => {
     }
 
     const finalPassword = password || 'telecaller_nopassword';
+    const salaryCheck = parseOptionalSalary(req.body.salary);
+    if (!salaryCheck.valid) {
+      return res.status(400).json({ error: salaryCheck.error });
+    }
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(finalPassword, salt);
 
-    await db.query(
-      'INSERT INTO users (name, email, password_hash, plain_password, role) VALUES ($1, $2, $3, $4, $5)',
-      [name, email, passwordHash, finalPassword, 'telecaller']
+    const registeredUser = await db.query(
+      'INSERT INTO users (name, email, password_hash, plain_password, role, salary) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, name, email, salary',
+      [name, email, passwordHash, finalPassword, 'telecaller', salaryCheck.value]
     );
 
     // 3. Increment the company's seat limit (no_of_telecallers) in master DB
@@ -1809,7 +1862,8 @@ exports.addExtraTelecallerWithPayment = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Payment verified and extra telecaller registered successfully. Limit increased by 1 seat.'
+      message: 'Payment verified and extra telecaller registered successfully. Limit increased by 1 seat.',
+      user: registeredUser.rows[0]
     });
 
   } catch (error) {
@@ -2280,7 +2334,8 @@ exports.getCompanySettings = async (req, res) => {
     const compRes = await db.queryMain(
       `SELECT work_time_limit_hours, talk_time_limit_hours, proxy_limit_minutes,
               timezone, shift_start_time, shift_end_time, allowed_work_apps,
-              target_calling_efficiency, target_talk_time_utilisation, target_conversion
+              target_calling_efficiency, target_talk_time_utilisation, target_conversion,
+              default_grid_size, default_grid_sort
        FROM companies WHERE reg_num = $1`,
       [regNum]
     );
@@ -2305,7 +2360,9 @@ exports.getCompanySettings = async (req, res) => {
       allowedWorkApps,
       targetCallingEfficiency: company.target_calling_efficiency ?? 50,
       targetTalkTimeUtilisation: company.target_talk_time_utilisation ?? 40,
-      targetConversion: company.target_conversion ?? 15
+      targetConversion: company.target_conversion ?? 15,
+      defaultGridSize: company.default_grid_size ?? 2,
+      defaultGridSort: company.default_grid_sort || 'name'
     });
   } catch (error) {
     console.error('Get company settings error:', error);
@@ -2325,7 +2382,9 @@ exports.updateCompanySettings = async (req, res) => {
     allowedWorkApps,
     targetCallingEfficiency,
     targetTalkTimeUtilisation,
-    targetConversion
+    targetConversion,
+    defaultGridSize,
+    defaultGridSort
   } = req.body;
 
   if (!regNum) {
@@ -2336,6 +2395,9 @@ exports.updateCompanySettings = async (req, res) => {
     const appsJson = Array.isArray(allowedWorkApps)
       ? JSON.stringify(allowedWorkApps.map((s) => String(s).trim()).filter(Boolean))
       : undefined;
+
+    const validGridSize = [1, 2, 3, 4].includes(Number(defaultGridSize)) ? Number(defaultGridSize) : null;
+    const validGridSort = ['name', 'status', 'talk_time', 'calls'].includes(defaultGridSort) ? defaultGridSort : null;
 
     await db.queryMain(
       `UPDATE companies 
@@ -2348,8 +2410,10 @@ exports.updateCompanySettings = async (req, res) => {
            allowed_work_apps = COALESCE($7, allowed_work_apps),
            target_calling_efficiency = COALESCE($8, target_calling_efficiency),
            target_talk_time_utilisation = COALESCE($9, target_talk_time_utilisation),
-           target_conversion = COALESCE($10, target_conversion)
-       WHERE reg_num = $11`,
+           target_conversion = COALESCE($10, target_conversion),
+           default_grid_size = COALESCE($11, default_grid_size),
+           default_grid_sort = COALESCE($12, default_grid_sort)
+       WHERE reg_num = $13`,
       [
         parseInt(workTimeLimitHours ?? 8, 10),
         parseInt(talkTimeLimitHours ?? 4, 10),
@@ -2361,6 +2425,8 @@ exports.updateCompanySettings = async (req, res) => {
         targetCallingEfficiency !== undefined ? parseInt(targetCallingEfficiency, 10) : null,
         targetTalkTimeUtilisation !== undefined ? parseInt(targetTalkTimeUtilisation, 10) : null,
         targetConversion !== undefined ? parseInt(targetConversion, 10) : null,
+        validGridSize,
+        validGridSort,
         regNum
       ]
     );
@@ -2368,6 +2434,58 @@ exports.updateCompanySettings = async (req, res) => {
   } catch (error) {
     console.error('Update company settings error:', error);
     res.status(500).json({ error: 'Server error updating company settings.' });
+  }
+};
+
+exports.getAdminMonitorSettings = async (req, res) => {
+  const adminId = req.user.id;
+  const companyRegNum = req.user.companyRegNum || '';
+
+  try {
+    const result = await db.queryMain(
+      `SELECT grid_size, sort_by
+       FROM admin_monitor_settings
+       WHERE admin_id = $1 AND company_reg_num = $2`,
+      [adminId, companyRegNum]
+    );
+    const settings = result.rows[0];
+    return res.json({
+      defaultGridSize: settings?.grid_size ?? 2,
+      defaultGridSort: settings?.sort_by || 'name'
+    });
+  } catch (error) {
+    console.error('Get admin monitor settings error:', error);
+    return res.status(500).json({ error: 'Server error retrieving monitor settings.' });
+  }
+};
+
+exports.updateAdminMonitorSettings = async (req, res) => {
+  const adminId = req.user.id;
+  const companyRegNum = req.user.companyRegNum || '';
+  const gridSize = Number(req.body.defaultGridSize);
+  const sortBy = req.body.defaultGridSort;
+
+  if (![1, 2, 3, 4].includes(gridSize)) {
+    return res.status(400).json({ error: 'Default grid size must be between 1 and 4.' });
+  }
+  if (!['name', 'status', 'talk_time', 'calls'].includes(sortBy)) {
+    return res.status(400).json({ error: 'Invalid default monitor sort.' });
+  }
+
+  try {
+    await db.queryMain(
+      `INSERT INTO admin_monitor_settings (admin_id, company_reg_num, grid_size, sort_by)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (admin_id, company_reg_num)
+       DO UPDATE SET grid_size = EXCLUDED.grid_size,
+                     sort_by = EXCLUDED.sort_by,
+                     updated_at = CURRENT_TIMESTAMP`,
+      [adminId, companyRegNum, gridSize, sortBy]
+    );
+    return res.json({ success: true, defaultGridSize: gridSize, defaultGridSort: sortBy });
+  } catch (error) {
+    console.error('Update admin monitor settings error:', error);
+    return res.status(500).json({ error: 'Server error saving monitor settings.' });
   }
 };
 
@@ -2427,8 +2545,16 @@ exports.refreshToken = async (req, res) => {
 
     const record = tokenRes.rows[0];
 
-    // Reuse detection: if already revoked, revoke all tokens for this user and reject
+    // Reuse detection with 30s grace window for multi-tab / slow-network refresh races
     if (record.revoked_at) {
+      const revokedAt = db.parseSafeDate(record.revoked_at);
+      const secondsSinceRevoke = revokedAt ? (Date.now() - revokedAt.getTime()) / 1000 : Infinity;
+      if (record.replaced_by_id && secondsSinceRevoke <= 30) {
+        return res.status(409).json({
+          error: 'refresh_race',
+          message: 'Refresh token was just rotated; please retry with latest token.'
+        });
+      }
       await revokeUserRefreshTokens({
         userId: record.user_id,
         companyRegNum: record.company_reg_num,
@@ -2559,7 +2685,7 @@ exports.refreshToken = async (req, res) => {
 
     return res.json({
       token: newAccessToken,
-      ...(isWebClient ? {} : { refreshToken: newRefreshToken }),
+      refreshToken: newRefreshToken,
       expiresIn: ACCESS_TOKEN_SECONDS,
       user: userPayload
     });

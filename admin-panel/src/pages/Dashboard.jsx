@@ -1032,7 +1032,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
             No Work Done This Month
           </h3>
           <p style={{ margin: 0, fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '300px', lineHeight: '1.5' }}>
-            There is no telecalling or session history recorded for the selected month. Please choose another date or start a campaign.
+            There is no telecalling or session history recorded for the selected month. Please choose another date or start a lead assignment.
           </p>
         </div>
       ) : (
@@ -1214,7 +1214,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
               }}
             >
               <PhoneOutgoing size={20} color="#8b5cf6" />
-              <span style={{ fontSize: '0.82rem', fontWeight: '700' }}>Launch Campaign</span>
+              <span style={{ fontSize: '0.82rem', fontWeight: '700' }}>Assign Lead</span>
             </button>
 
             <button 
@@ -1420,7 +1420,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
         </div>
       </div>
 
-      {/* Analytics Charts & Live Campaigns */}
+      {/* Analytics Charts & Live Lead Lists */}
       <div className="grid-charts" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '1.5rem', marginBottom: '1.5rem' }}>
         {/* Left Side: Call Ratio Analysis */}
         <div className="glass-card" style={{ display: 'flex', flexDirection: 'column' }}>
@@ -1437,7 +1437,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
 
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'space-between' }}>
             {totalCalls === 0 ? (
-              <div style={styles.noData}>No calls recorded {dateMode === 'month' ? 'this month' : 'today'}. Start a campaign to view logs.</div>
+              <div style={styles.noData}>No calls recorded {dateMode === 'month' ? 'this month' : 'today'}. Start a lead assignment to view logs.</div>
             ) : (
               (() => {
                 const hourlyData = getHourlyCounts(recentLogs);
@@ -1521,17 +1521,17 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
           </div>
         </div>
 
-        {/* Right Side: Campaigns Summary & Top Performers stacked */}
+        {/* Right Side: Lead List Summary & Top Performers stacked */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-          {/* Campaign Overview Card */}
+          {/* Lead List Overview Card */}
           <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: '160px' }}>
             <h2 style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '1.5rem', fontSize: '1.2rem', color: 'var(--text-primary)' }}>
               <div style={{ width: '6px', height: '24px', backgroundColor: '#6366f1', borderRadius: '9999px' }}></div>
-              Campaign Overview
+              Assign Lead Overview
             </h2>
             <div style={{ display: 'flex', flexDirection: 'column', flex: 1, justifyContent: 'space-between' }}>
               {campaigns.length === 0 ? (
-                <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>No campaigns available.</p>
+                <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>No lead lists available.</p>
               ) : (
                 (() => {
                   const activeCamp = campaigns.find(c => c.status === 'active');
@@ -1560,7 +1560,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
                           <span style={{ fontSize: '2rem', fontWeight: '800', color: '#10b981', lineHeight: 1 }}>{activeCount}</span>
                           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
                             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#10b981' }}>Active</span>
-                            <span style={{ fontSize: '0.7rem', color: 'rgba(16, 185, 129, 0.7)' }}>campaign</span>
+                            <span style={{ fontSize: '0.7rem', color: 'rgba(16, 185, 129, 0.7)' }}>lead list</span>
                           </div>
                         </div>
 
@@ -1578,7 +1578,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
                           <span style={{ fontSize: '2rem', fontWeight: '800', color: '#f59e0b', lineHeight: 1 }}>{pendingCount}</span>
                           <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
                             <span style={{ fontSize: '0.75rem', fontWeight: '700', color: '#f59e0b' }}>Pending</span>
-                            <span style={{ fontSize: '0.7rem', color: 'rgba(245, 158, 11, 0.7)' }}>campaign</span>
+                            <span style={{ fontSize: '0.7rem', color: 'rgba(245, 158, 11, 0.7)' }}>lead list</span>
                           </div>
                         </div>
                       </div>
@@ -1600,7 +1600,7 @@ const Dashboard = ({ setActiveTab, theme, user }) => {
 
                       <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', borderTop: '1px solid var(--border-color)', paddingTop: '1rem' }}>
                         <span style={{ fontSize: '2rem', fontWeight: '800', color: 'var(--text-primary)', lineHeight: 1 }}>{totalCount}</span>
-                        <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>total campaigns</span>
+                        <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>total lead lists</span>
                       </div>
                     </div>
                   );

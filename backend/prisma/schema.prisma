@@ -41,6 +41,7 @@ model User {
   passwordHash     String              @map("password_hash") @db.VarChar(255)
   role             String              @default("telecaller") @db.VarChar(20)
   status           String              @default("offline") @db.VarChar(20)
+  salary           Decimal?             @db.Decimal(12, 2)
   lastActiveAt     DateTime?           @default(now()) @map("last_active_at")
   createdAt        DateTime?           @default(now()) @map("created_at")
   plainPassword    String?             @map("plain_password") @db.VarChar(255)
@@ -109,6 +110,7 @@ model CallLog {
   duration     Int      @default(0)
   feedback     String?
   recordingUrl String?  @map("recording_url")
+  clientRequestId String? @map("client_request_id") @db.VarChar(100)
   calledAt     DateTime @default(now()) @map("called_at")
   contact      Contact? @relation("ContactCallLogs", fields: [contactId], references: [id], onDelete: Cascade)
   telecaller   User?    @relation("CallLogTelecaller", fields: [telecallerId], references: [id])
@@ -241,3 +243,38 @@ model CallActivity {
   @@map("call_activities")
 }
 
+model SalaryPlan {
+  id                    Int      @id @default(autoincrement())
+  name                  String   @db.VarChar(120)
+  baseSalary            Decimal  @default(0) @map("base_salary") @db.Decimal(12, 2)
+  targetCallingMinutes  Int      @default(0) @map("target_calling_minutes")
+  targetConnectedCalls  Int      @default(0) @map("target_connected_calls")
+  targetEfficiencyPct   Decimal  @default(0) @map("target_efficiency_pct") @db.Decimal(5, 2)
+  targetSales           Int      @default(0) @map("target_sales")
+  weightCallingMinutes  Int      @default(25) @map("weight_calling_minutes")
+  weightConnectedCalls  Int      @default(25) @map("weight_connected_calls")
+  weightEfficiency      Int      @default(25) @map("weight_efficiency")
+  weightSales           Int      @default(25) @map("weight_sales")
+  belowTargetPolicy     String   @default("pro_rata") @map("below_target_policy") @db.VarChar(30)
+  minCallSeconds        Int      @default(1) @map("min_call_seconds")
+  maxIncentive          Decimal? @map("max_incentive") @db.Decimal(12, 2)
+  incentiveEnabled      Boolean  @default(true) @map("incentives_enabled")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdBy             Int?     @map("created_by")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("salary_plans")
+}
+
+model AdminMonitorSetting {
+  id            Int      @id @default(autoincrement())
+  adminId       Int      @map("admin_id")
+  companyRegNum String   @default("") @map("company_reg_num") @db.VarChar(100)
+  gridSize      Int      @default(2) @map("grid_size")
+  sortBy        String   @default("name") @map("sort_by") @db.VarChar(30)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([adminId, companyRegNum], map: "admin_monitor_settings_admin_company_key")
+  @@map("admin_monitor_settings")
+}
