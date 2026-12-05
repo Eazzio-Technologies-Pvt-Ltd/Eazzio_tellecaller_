@@ -295,6 +295,7 @@ async function initializeSchema() {
       expires_at TIMESTAMP NOT NULL,
       revoked_at TIMESTAMP DEFAULT NULL,
       replaced_by_id INTEGER DEFAULT NULL,
+      replacement_session_encrypted TEXT DEFAULT NULL,
       created_at ${timestampType}
     )`,
 
@@ -395,6 +396,15 @@ async function initializeSchema() {
       console.error('Error running migrations:', err);
       process.exit(1);
     }
+  }
+
+  try {
+    await queryMain(
+      'ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS replacement_session_encrypted TEXT DEFAULT NULL'
+    );
+  } catch (err) {
+    console.error('Unable to add refresh-token recovery column:', err.message);
+    throw err;
   }
 
   // Create indexes and run salary/incentive migration on public schema

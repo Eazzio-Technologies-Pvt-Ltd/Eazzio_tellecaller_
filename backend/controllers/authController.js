@@ -4,10 +4,15 @@ const crypto = require('crypto');
 const db = require('../config/database');
 const nodemailer = require('nodemailer');
 const { JWT_SECRET, isSingleSessionEnabled } = require('../config/auth');
+const {
+  encryptRefreshSession,
+  decryptRefreshSession
+} = require('../utils/refreshSessionEncryption');
 
 const ACCESS_TOKEN_EXPIRY = '15m';
 const ACCESS_TOKEN_SECONDS = 15 * 60;
 const REFRESH_TOKEN_DAYS = 30;
+const REFRESH_REPLAY_GRACE_SECONDS = 24 * 60 * 60;
 const REFRESH_COOKIE_NAME = 'eazzio_refresh_token';
 
 function hashToken(rawToken) {
@@ -89,6 +94,42 @@ async function createRefreshTokenRecord({ userId, companyRegNum, role, deviceId 
     [userId, companyRegNum || null, role, deviceId || null, tokenHash, expiresAt]
   );
   return { id: res.rows[0].id, rawToken };
+}
+
+async function getRecoverableRefreshSession(record) {
+  let current = record;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (!current.replaced_by_id || !current.replacement_session_encrypted) return null;
+
+    const storedSession = JSON.parse(
+      decryptRefreshSession(current.replacement_session_encrypted, JWT_SECRET)
+    );
+    if (
+      typeof storedSession.accessToken !== 'string' ||
+      typeof storedSession.refreshToken !== 'string'
+    ) {
+      throw new Error('Stored refresh-session recovery data has an invalid shape.');
+    }
+
+    const childRes = await db.queryMain(
+      'SELECT * FROM refresh_tokens WHERE id = $1 AND user_id = $2',
+      [current.replaced_by_id, record.user_id]
+    );
+    if (childRes.rows.length === 0) return null;
+
+    const child = childRes.rows[0];
+    if (hashToken(storedSession.refreshToken) !== child.token_hash) {
+      throw new Error('Stored refresh-session recovery token does not match its replacement row.');
+    }
+
+    const childExpiresAt = db.parseSafeDate(child.expires_at);
+    if (!child.revoked_at && childExpiresAt && childExpiresAt > new Date()) {
+      return storedSession;
+    }
+    current = child;
+  }
+
+  return null;
 }
 
 async function revokeUserRefreshTokens({ userId, companyRegNum, role }) {
@@ -2556,28 +2597,37 @@ exports.refreshToken = async (req, res) => {
     }
 
     const record = tokenRes.rows[0];
+    let replaySession = null;
 
-    // Reuse detection with 30s grace window for multi-tab / slow-network refresh races
     if (record.revoked_at) {
       const revokedAt = db.parseSafeDate(record.revoked_at);
       const secondsSinceRevoke = revokedAt ? (Date.now() - revokedAt.getTime()) / 1000 : Infinity;
-      if (record.replaced_by_id && secondsSinceRevoke <= 30) {
-        return res.status(409).json({
-          error: 'refresh_race',
-          message: 'Refresh token was just rotated; please retry with latest token.'
-        });
+      if (
+        record.replaced_by_id &&
+        record.replacement_session_encrypted &&
+        secondsSinceRevoke <= REFRESH_REPLAY_GRACE_SECONDS
+      ) {
+        try {
+          replaySession = await getRecoverableRefreshSession(record);
+        } catch (recoveryError) {
+          console.error('Unable to recover rotated refresh session:', recoveryError);
+          return res.status(500).json({ error: 'Unable to recover refresh session. Please retry.' });
+        }
       }
-      await revokeUserRefreshTokens({
-        userId: record.user_id,
-        companyRegNum: record.company_reg_num,
-        role: record.role
-      });
-      if (usedCookie) clearRefreshCookie(res, req);
-      return res.status(401).json({ error: 'refresh_token_revoked', message: 'Session has been revoked.' });
+
+      if (!replaySession) {
+        await revokeUserRefreshTokens({
+          userId: record.user_id,
+          companyRegNum: record.company_reg_num,
+          role: record.role
+        });
+        if (usedCookie) clearRefreshCookie(res, req);
+        return res.status(401).json({ error: 'refresh_token_revoked', message: 'Session has been revoked.' });
+      }
     }
 
     const expiresAt = db.parseSafeDate(record.expires_at);
-    if (!expiresAt || expiresAt < new Date()) {
+    if (!replaySession && (!expiresAt || expiresAt < new Date())) {
       await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1', [record.id]);
       if (usedCookie) clearRefreshCookie(res, req);
       return res.status(401).json({ error: 'refresh_token_expired', message: 'Refresh token expired. Please log in again.' });
@@ -2667,20 +2717,65 @@ exports.refreshToken = async (req, res) => {
       };
     }
 
-    // Rotate refresh token
-    const { id: newTokenId, rawToken: newRefreshToken } = await createRefreshTokenRecord({
-      userId: record.user_id,
-      companyRegNum: record.company_reg_num,
-      role: record.role,
-      deviceId: record.device_id
-    });
+    let newAccessToken;
+    let newRefreshToken;
+    if (replaySession) {
+      newAccessToken = replaySession.accessToken;
+      newRefreshToken = replaySession.refreshToken;
+    } else {
+      newAccessToken = signAccessToken(userPayload);
+      const { id: newTokenId, rawToken: candidateRefreshToken } = await createRefreshTokenRecord({
+        userId: record.user_id,
+        companyRegNum: record.company_reg_num,
+        role: record.role,
+        deviceId: record.device_id
+      });
+      const encryptedSession = encryptRefreshSession(
+        JSON.stringify({
+          accessToken: newAccessToken,
+          refreshToken: candidateRefreshToken
+        }),
+        JWT_SECRET
+      );
+      const rotationResult = await db.queryMain(
+        `UPDATE refresh_tokens
+         SET revoked_at = CURRENT_TIMESTAMP,
+             replaced_by_id = $1,
+             replacement_session_encrypted = $2
+         WHERE id = $3 AND revoked_at IS NULL
+         RETURNING id`,
+        [newTokenId, encryptedSession, record.id]
+      );
 
-    await db.queryMain(
-      'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by_id = $1 WHERE id = $2',
-      [newTokenId, record.id]
-    );
-
-    const newAccessToken = signAccessToken(userPayload);
+      if (rotationResult.rowCount !== 1) {
+        await db.queryMain(
+          'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1 AND revoked_at IS NULL',
+          [newTokenId]
+        );
+        const latestRecord = await db.queryMain(
+          'SELECT * FROM refresh_tokens WHERE id = $1',
+          [record.id]
+        );
+        try {
+          replaySession = latestRecord.rows[0]
+            ? await getRecoverableRefreshSession(latestRecord.rows[0])
+            : null;
+        } catch (recoveryError) {
+          console.error('Unable to recover concurrently rotated refresh session:', recoveryError);
+          return res.status(500).json({ error: 'Unable to recover refresh session. Please retry.' });
+        }
+        if (!replaySession) {
+          return res.status(409).json({
+            error: 'refresh_race',
+            message: 'Refresh token was rotated concurrently; please retry.'
+          });
+        }
+        newAccessToken = replaySession.accessToken;
+        newRefreshToken = replaySession.refreshToken;
+      } else {
+        newRefreshToken = candidateRefreshToken;
+      }
+    }
 
     if (record.role === 'telecaller' && record.company_reg_num) {
       await db.dbStorage.run({ companyRegNum: record.company_reg_num }, async () => {
