@@ -25,6 +25,10 @@ class _SplashScreenState extends State<SplashScreen> {
     await prefs.remove('backgrounded_at_ms');
 
     if (ApiService.isAuthenticated && !explicitLogout) {
+      await ApiService.refreshAccessTokenIfNeeded();
+    }
+
+    if (ApiService.isAuthenticated && !explicitLogout) {
       final role = prefs.getString('user_role') ?? 'telecaller';
       if (mounted) {
         Navigator.pushReplacement(

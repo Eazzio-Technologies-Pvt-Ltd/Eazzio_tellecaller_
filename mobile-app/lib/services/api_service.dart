@@ -19,6 +19,7 @@ class ApiService {
   );
   static const String _kAccessTokenKey = 'eazzio_access_token';
   static const String _kRefreshTokenKey = 'eazzio_refresh_token';
+  static const String _kAuthSessionKey = 'eazzio_auth_session';
   static const String _kDeviceUidKey = 'eazzio_device_uid';
 
   static String _baseUrl = dotenv.env['BASE_URL'] ?? "https://eazzio-tellecaller.onrender.com";
@@ -58,8 +59,20 @@ class ApiService {
   // Initialize service settings from secure storage before UI renders
   static Future<void> init() async {
     _baseUrl = dotenv.env['BASE_URL'] ?? _baseUrl;
-    _token = await _secureStorage.read(key: _kAccessTokenKey);
-    _refreshToken = await _secureStorage.read(key: _kRefreshTokenKey);
+    final storedSession = await _secureStorage.read(key: _kAuthSessionKey);
+    if (storedSession != null && storedSession.isNotEmpty) {
+      try {
+        final session = jsonDecode(storedSession) as Map<String, dynamic>;
+        _token = session['accessToken'] as String?;
+        _refreshToken = session['refreshToken'] as String?;
+      } on FormatException catch (error) {
+        debugPrint('[ApiService] Stored auth session is invalid: $error');
+      } on TypeError catch (error) {
+        debugPrint('[ApiService] Stored auth session has an invalid shape: $error');
+      }
+    }
+    _token ??= await _secureStorage.read(key: _kAccessTokenKey);
+    _refreshToken ??= await _secureStorage.read(key: _kRefreshTokenKey);
     _deviceUid = await _secureStorage.read(key: _kDeviceUidKey);
 
     // One-time migration from legacy SharedPreferences auth_token if present
@@ -71,6 +84,9 @@ class ApiService {
         await _secureStorage.write(key: _kAccessTokenKey, value: legacyToken);
         await prefs.remove('auth_token');
       }
+    }
+    if (_token != null && _refreshToken != null) {
+      await _persistAuthTokens(_token!, _refreshToken!);
     }
     print('[ApiService] Using server: $_baseUrl');
   }
@@ -87,8 +103,21 @@ class ApiService {
     _token = null;
     _refreshToken = null;
     _lastStatus = null;
+    await _secureStorage.delete(key: _kAuthSessionKey);
     await _secureStorage.delete(key: _kAccessTokenKey);
     await _secureStorage.delete(key: _kRefreshTokenKey);
+  }
+
+  static Future<void> _persistAuthTokens(String accessToken, String refreshToken) async {
+    await _secureStorage.write(
+      key: _kAuthSessionKey,
+      value: jsonEncode({
+        'accessToken': accessToken,
+        'refreshToken': refreshToken,
+      }),
+    );
+    await _secureStorage.write(key: _kRefreshTokenKey, value: refreshToken);
+    await _secureStorage.write(key: _kAccessTokenKey, value: accessToken);
   }
 
   // Clear local session (secure storage + prefs)
@@ -117,6 +146,34 @@ class ApiService {
   }
 
   static DateTime? _lastRefreshAt;
+
+  static bool _accessTokenNeedsRefresh() {
+    final parts = _token?.split('.');
+    if (parts == null || parts.length != 3) return true;
+
+    try {
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      ) as Map<String, dynamic>;
+      final expirySeconds = (payload['exp'] as num?)?.toInt();
+      if (expirySeconds == null) return true;
+      final expiresAt = DateTime.fromMillisecondsSinceEpoch(expirySeconds * 1000);
+      return !expiresAt.isAfter(DateTime.now().add(const Duration(minutes: 1)));
+    } on FormatException catch (error) {
+      debugPrint('[ApiService] Could not read access-token expiry: $error');
+      return true;
+    } on TypeError catch (error) {
+      debugPrint('[ApiService] Access-token expiry has an invalid shape: $error');
+      return true;
+    }
+  }
+
+  static Future<bool> refreshAccessTokenIfNeeded() async {
+    if (_token == null || _accessTokenNeedsRefresh()) {
+      return refreshAccessToken();
+    }
+    return true;
+  }
 
   /// Single-flight refresh lock: queues concurrent 401s so only one refresh runs.
   /// Returns true if a new access token was obtained, false if offline/error or rejected.
@@ -149,14 +206,14 @@ class ApiService {
             final Map<String, dynamic> data = jsonDecode(response.body);
             final newToken = data['token'] as String?;
             final newRefresh = data['refreshToken'] as String?;
-            if (newToken != null && newToken.isNotEmpty) {
+            if (newToken != null &&
+                newToken.isNotEmpty &&
+                newRefresh != null &&
+                newRefresh.isNotEmpty) {
+              await _persistAuthTokens(newToken, newRefresh);
               _token = newToken;
+              _refreshToken = newRefresh;
               _lastRefreshAt = DateTime.now();
-              await _secureStorage.write(key: _kAccessTokenKey, value: newToken);
-              if (newRefresh != null && newRefresh.isNotEmpty) {
-                _refreshToken = newRefresh;
-                await _secureStorage.write(key: _kRefreshTokenKey, value: newRefresh);
-              }
               completer.complete(true);
               return true;
             }
@@ -165,8 +222,25 @@ class ApiService {
           if (response.statusCode == 409) {
             // Token was just rotated in a concurrent request; wait briefly and retry
             await Future.delayed(const Duration(milliseconds: 400));
-            final latestRt = await _secureStorage.read(key: _kRefreshTokenKey);
+            final latestSession = await _secureStorage.read(key: _kAuthSessionKey);
+            String? latestRt;
+            if (latestSession != null && latestSession.isNotEmpty) {
+              try {
+                final stored = jsonDecode(latestSession) as Map<String, dynamic>;
+                final storedToken = stored['accessToken'] as String?;
+                latestRt = stored['refreshToken'] as String?;
+                if (storedToken != null && storedToken.isNotEmpty) {
+                  _token = storedToken;
+                }
+              } on FormatException catch (error) {
+                debugPrint('[ApiService] Rotated auth session is invalid: $error');
+              } on TypeError catch (error) {
+                debugPrint('[ApiService] Rotated auth session has an invalid shape: $error');
+              }
+            }
+            latestRt ??= await _secureStorage.read(key: _kRefreshTokenKey);
             if (latestRt != null && latestRt != rt && _token != null) {
+              _refreshToken = latestRt;
               completer.complete(true);
               return true;
             }
@@ -387,11 +461,8 @@ class ApiService {
         _refreshToken = data['refreshToken'];
         _lastStatus = 'online';
 
-        if (_token != null) {
-          await _secureStorage.write(key: _kAccessTokenKey, value: _token!);
-        }
-        if (_refreshToken != null) {
-          await _secureStorage.write(key: _kRefreshTokenKey, value: _refreshToken!);
+        if (_token != null && _refreshToken != null) {
+          await _persistAuthTokens(_token!, _refreshToken!);
         }
 
         final prefs = await SharedPreferences.getInstance();

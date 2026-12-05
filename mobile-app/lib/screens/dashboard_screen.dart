@@ -347,10 +347,17 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
       WorkTimeTracker.instance.onAppPaused();
     } else if (state == AppLifecycleState.resumed) {
       WorkTimeTracker.instance.onAppResumed();
-      _checkCallPermissions();
-      _syncCallLogs();
-      WorkTimeTracker.instance.syncNow();
+      _restoreSessionAfterResume();
     }
+  }
+
+  Future<void> _restoreSessionAfterResume() async {
+    await ApiService.refreshAccessTokenIfNeeded();
+    if (!mounted || !ApiService.isAuthenticated) return;
+
+    await _checkCallPermissions();
+    await _syncCallLogs();
+    await WorkTimeTracker.instance.syncNow();
   }
 
   Future<void> _requestPermissionsWithRationale() async {
