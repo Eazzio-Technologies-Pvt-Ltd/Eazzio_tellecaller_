@@ -114,7 +114,10 @@ async function checkOfflineTelecallers() {
 
         // Update status to offline
         await db.query(
-          'UPDATE users SET status = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2',
+          `UPDATE users
+           SET status_changed_at = CASE WHEN status <> $1 THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+               status = $1, last_active_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
           ['offline', row.id]
         );
         

@@ -139,7 +139,7 @@ async function initializeSchema() {
       admin_id INTEGER NOT NULL,
       company_reg_num VARCHAR(100) NOT NULL DEFAULT '',
       grid_size INTEGER NOT NULL DEFAULT 2,
-      sort_by VARCHAR(30) NOT NULL DEFAULT 'name',
+      sort_by VARCHAR(30) NOT NULL DEFAULT 'status',
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       CONSTRAINT admin_monitor_settings_admin_company_key UNIQUE (admin_id, company_reg_num)
     )`,
@@ -152,6 +152,7 @@ async function initializeSchema() {
       password_hash VARCHAR(255) NOT NULL,
       role VARCHAR(20) DEFAULT 'telecaller',
       status VARCHAR(20) DEFAULT 'offline',
+      status_changed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
       last_active_at ${timestampType},
       created_at ${timestampType},
       profile_photo ${textType} DEFAULT NULL
@@ -590,6 +591,8 @@ async function initializeSchema() {
     try { await queryMain('ALTER TABLE contacts ADD COLUMN IF NOT EXISTS response_3 TEXT DEFAULT NULL'); } catch(e){}
 
     try { await queryMain('ALTER TABLE telecaller_sessions ADD COLUMN IF NOT EXISTS whatsapp_messages_count INTEGER DEFAULT 0'); } catch(e){}
+    try { await queryMain('ALTER TABLE users ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP'); } catch(e) { console.error('Unable to add users.status_changed_at:', e.message); }
+    try { await queryMain("ALTER TABLE admin_monitor_settings ALTER COLUMN sort_by SET DEFAULT 'status'"); } catch(e) { console.error('Unable to update admin monitor sort default:', e.message); }
     try { await queryMain('ALTER TABLE users ADD COLUMN IF NOT EXISTS salary NUMERIC(12,2) DEFAULT NULL'); } catch(e) { console.error('Unable to add users.salary:', e.message); }
     try { await queryMain('ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(100) DEFAULT NULL'); } catch(e) { console.error('Unable to add call_logs.client_request_id:', e.message); }
     try { await queryMain('ALTER TABLE direct_call_logs ADD COLUMN IF NOT EXISTS recording_url TEXT'); } catch(e) { console.error('Unable to add direct_call_logs.recording_url:', e.message); }
@@ -623,6 +626,7 @@ async function initializeSchema() {
           try { await client.query('ALTER TABLE contacts ADD COLUMN IF NOT EXISTS response_3 TEXT DEFAULT NULL'); } catch(e){}
 
           try { await client.query('ALTER TABLE telecaller_sessions ADD COLUMN IF NOT EXISTS whatsapp_messages_count INTEGER DEFAULT 0'); } catch(e){}
+          try { await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP'); } catch(e) { console.error('Unable to add tenant users.status_changed_at:', e.message); }
 
           try {
             await client.query(`CREATE TABLE IF NOT EXISTS lead_transfers (
@@ -866,6 +870,7 @@ async function initializeCompanySchema(regNum, companyName, adminEmail, adminPas
         password_hash VARCHAR(255) NOT NULL,
         role VARCHAR(20) DEFAULT 'telecaller',
         status VARCHAR(20) DEFAULT 'offline',
+        status_changed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
         last_active_at ${timestampType},
         created_at ${timestampType},
         plain_password VARCHAR(255),

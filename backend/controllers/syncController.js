@@ -84,7 +84,13 @@ exports.punchIn = async (req, res) => {
       `INSERT INTO work_sessions (telecaller_id, device_id, date, punch_in_at) VALUES ($1, $2, $3, $4) RETURNING *`,
       [telecallerId, deviceId, todayStr, now]
     );
-    await db.query("UPDATE users SET status = 'online', last_active_at = CURRENT_TIMESTAMP WHERE id = $1", [telecallerId]);
+    await db.query(
+      `UPDATE users
+       SET status_changed_at = CASE WHEN status <> 'online' THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+           status = 'online', last_active_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [telecallerId]
+    );
 
     res.status(201).json({ success: true, session: ins.rows[0] });
   } catch (error) {
@@ -104,7 +110,13 @@ exports.punchOut = async (req, res) => {
       `UPDATE work_sessions SET punch_out_at = $1 WHERE telecaller_id = $2 AND punch_out_at IS NULL RETURNING *`,
       [now, telecallerId]
     );
-    await db.query("UPDATE users SET status = 'offline', last_active_at = CURRENT_TIMESTAMP WHERE id = $1", [telecallerId]);
+    await db.query(
+      `UPDATE users
+       SET status_changed_at = CASE WHEN status <> 'offline' THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+           status = 'offline', last_active_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [telecallerId]
+    );
     await recomputeDailyPerformance(telecallerId, todayStr);
 
     res.json({ success: true, session: upd.rows[0] || null });

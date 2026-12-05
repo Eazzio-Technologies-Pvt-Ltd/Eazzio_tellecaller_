@@ -41,6 +41,7 @@ model User {
   passwordHash     String              @map("password_hash") @db.VarChar(255)
   role             String              @default("telecaller") @db.VarChar(20)
   status           String              @default("offline") @db.VarChar(20)
+  statusChangedAt  DateTime            @default(now()) @map("status_changed_at") @db.Timestamp(3)
   salary           Decimal?             @db.Decimal(12, 2)
   lastActiveAt     DateTime?           @default(now()) @map("last_active_at")
   createdAt        DateTime?           @default(now()) @map("created_at")
@@ -272,7 +273,7 @@ model AdminMonitorSetting {
   adminId       Int      @map("admin_id")
   companyRegNum String   @default("") @map("company_reg_num") @db.VarChar(100)
   gridSize      Int      @default(2) @map("grid_size")
-  sortBy        String   @default("name") @map("sort_by") @db.VarChar(30)
+  sortBy        String   @default("status") @map("sort_by") @db.VarChar(30)
   updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
 
   @@unique([adminId, companyRegNum], map: "admin_monitor_settings_admin_company_key")

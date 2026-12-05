@@ -1,0 +1,5 @@
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+
+ALTER TABLE admin_monitor_settings
+  ALTER COLUMN sort_by SET DEFAULT 'status';

@@ -45,7 +45,8 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   PhoneStateStatus? _lastPhoneState;
   StreamSubscription? _phoneStateSub;
 
-  int _currentTabIndex = 0;
+  int _currentTabIndex = 1;
+  bool _showProfile = false;
   Map<String, dynamic>? _profileUser;
   bool _loadingProfile = false;
   List<dynamic> _colleagues = [];
@@ -2118,18 +2119,17 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
   }
 
   Widget _buildActiveTab(ResponsiveLayout layout, bool isDark) {
-    switch (_currentTabIndex) {
-      case 0:
-        return _buildWorkspaceTab(layout, isDark);
-      case 1:
-        return _buildLeadManagerTab(layout, isDark);
-      case 2:
-        return _buildProfileTab(layout, isDark);
-      case 3:
-        return _buildSettingsTab(layout, isDark);
-      default:
-        return _buildWorkspaceTab(layout, isDark);
-    }
+    return IndexedStack(
+      index: _currentTabIndex,
+      children: [
+        const DirectCallScreen(),
+        _buildWorkspaceTab(layout, isDark),
+        _buildLeadManagerTab(layout, isDark),
+        _showProfile
+            ? _buildProfileTab(layout, isDark)
+            : _buildSettingsTab(layout, isDark),
+      ],
+    );
   }  Widget _buildLeadManagerTab(ResponsiveLayout layout, bool isDark) {
     final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
 
@@ -2878,12 +2878,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     final textColor = isDark ? Colors.white : const Color(0xFF111827);
     final subtextColor = isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     return GestureDetector(
-      onTap: () {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const DirectCallScreen()),
-        );
-      },
+      onTap: () => setState(() => _currentTabIndex = 0),
       child: Container(
         padding: EdgeInsets.symmetric(
           horizontal: layout.scale(14.0, 18.0),
@@ -2973,12 +2968,57 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     final selectedSimName = _availableSims.isNotEmpty
         ? (_availableSims.first['carrierName']?.toString() ?? 'Ask every time')
         : 'Ask every time';
+    final user = _profileUser ?? {};
+    final name = user['name']?.toString() ?? 'Telecaller';
+    final email = user['email']?.toString() ?? '';
+    final ImageProvider<Object>? profileAvatar = _profileImagePath.isNotEmpty
+        ? FileImage(File(_profileImagePath))
+        : ((user['profile_photo']?.toString().isNotEmpty ?? false)
+            ? NetworkImage('${ApiService.baseUrl}${user['profile_photo']}')
+            : null);
 
     return SingleChildScrollView(
       padding: EdgeInsets.all(layout.scale(14.0, 18.0)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Text('ACCOUNT', style: sectionStyle),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: cardColor,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: borderColor),
+            ),
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              leading: CircleAvatar(
+                radius: 24,
+                backgroundColor: isDark ? const Color(0xFF1E293B) : const Color(0xFFEEF2FF),
+                backgroundImage: profileAvatar,
+                child: profileAvatar == null
+                    ? Text(
+                        name.isNotEmpty ? name[0].toUpperCase() : 'T',
+                        style: const TextStyle(
+                          color: Color(0xFF6366F1),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      )
+                    : null,
+              ),
+              title: Text('My Profile', style: TextStyle(color: textColor, fontWeight: FontWeight.w700, fontSize: 14)),
+              subtitle: Text(
+                '$name${email.isNotEmpty ? '\n$email' : ''}',
+                style: TextStyle(color: subtextColor, fontSize: 12, height: 1.4),
+              ),
+              trailing: Icon(Icons.chevron_right_rounded, color: subtextColor),
+              onTap: () {
+                setState(() => _showProfile = true);
+                _loadProfileData();
+              },
+            ),
+          ),
+          const SizedBox(height: 20),
           if (_permissionDenied) ...[
             _buildPermissionWarningBanner(),
             const SizedBox(height: 14),
@@ -3672,23 +3712,30 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF0A0B10) : const Color(0xFFF8FAFC),
-      appBar: _currentTabIndex == 0
+      appBar: _currentTabIndex <= 1
           ? null
           : AppBar(
               backgroundColor: Colors.transparent,
               surfaceTintColor: Colors.transparent,
               elevation: 0,
               title: Text(
-                _currentTabIndex == 1
+                _currentTabIndex == 2
                     ? 'Leads'
-                    : (_currentTabIndex == 2 ? 'Profile' : 'Settings'),
+                    : (_showProfile ? 'My Profile' : 'Settings'),
                 style: TextStyle(
                   fontWeight: FontWeight.w800,
                   color: textColor,
                   fontSize: 24,
                 ),
               ),
-              actions: _currentTabIndex == 1
+              leading: _showProfile && _currentTabIndex == 3
+                  ? IconButton(
+                      icon: Icon(Icons.arrow_back_rounded, color: textColor),
+                      tooltip: 'Back to Settings',
+                      onPressed: () => setState(() => _showProfile = false),
+                    )
+                  : null,
+              actions: _currentTabIndex == 2
                   ? [
                       IconButton(
                         icon: Icon(Icons.refresh_rounded, color: textColor),
@@ -3726,18 +3773,11 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           ),
         ),
         child: BottomNavigationBar(
-          currentIndex: _currentTabIndex + 1,
+          currentIndex: _currentTabIndex,
           onTap: (index) {
-            if (index == 0) {
-              // Calling Pad â€” navigate directly to dedicated screen
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const DirectCallScreen()),
-              );
-              return;
-            }
             setState(() {
-              _currentTabIndex = index - 1;
+              _currentTabIndex = index;
+              _showProfile = false;
             });
             if (index == 2) {
               _loadLeadManagerData();
@@ -3767,11 +3807,6 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
               icon: Icon(Icons.people_alt_rounded),
               activeIcon: Icon(Icons.people_alt_rounded, color: Color(0xFF6366F1)),
               label: 'Lead Manager',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.person_rounded),
-              activeIcon: Icon(Icons.person_rounded, color: Color(0xFF6366F1)),
-              label: 'Profile',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.settings_rounded),
@@ -4024,4 +4059,3 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
     return '${s}s';
   }
 }
-

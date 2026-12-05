@@ -15,7 +15,7 @@ const Settings = ({ user }) => {
   const [targetTalkTimeUtilisation, setTargetTalkTimeUtilisation] = useState(40);
   const [targetConversion, setTargetConversion] = useState(15);
   const [defaultGridSize, setDefaultGridSize] = useState(2);
-  const [defaultGridSort, setDefaultGridSort] = useState('name');
+  const [defaultGridSort, setDefaultGridSort] = useState('status');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
@@ -72,7 +72,7 @@ const Settings = ({ user }) => {
     if (!res.ok) throw new Error('Failed to load default monitor settings.');
     const data = await res.json();
     setDefaultGridSize(Number(data.defaultGridSize) || 2);
-    setDefaultGridSort(data.defaultGridSort || 'name');
+    setDefaultGridSort(data.defaultGridSort || 'status');
   };
 
   const handleSave = async (e) => {
@@ -271,10 +271,7 @@ const Settings = ({ user }) => {
               <div>
                 <label style={styles.label}>Default Monitor Sort</label>
                 <select value={defaultGridSort} onChange={(e) => setDefaultGridSort(e.target.value)} style={styles.input}>
-                  <option value="name">Name (A–Z)</option>
-                  <option value="status">Live Status</option>
-                  <option value="talk_time">Talk Time</option>
-                  <option value="calls">Connected Calls</option>
+                  <option value="status">Live Status (Online first)</option>
                 </select>
               </div>
             </div>

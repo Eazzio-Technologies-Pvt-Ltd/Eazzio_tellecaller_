@@ -270,7 +270,13 @@ exports.login = async (req, res) => {
       }
 
       // Update status to online in company database
-      await db.query('UPDATE users SET status = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2', ['online', user.id]);
+      await db.query(
+        `UPDATE users
+         SET status_changed_at = CASE WHEN status <> $1 THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+             status = $1, last_active_at = CURRENT_TIMESTAMP
+         WHERE id = $2`,
+        ['online', user.id]
+      );
 
       // Create notification in company database and trigger real-time SSE stream
       try {
@@ -755,7 +761,13 @@ exports.updateStatus = async (req, res) => {
     }
 
     // Always update the timestamp, but only log notifications on actual transitions
-    await db.query('UPDATE users SET status = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2', [status, userId]);
+    await db.query(
+      `UPDATE users
+       SET status_changed_at = CASE WHEN status <> $1 THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+           status = $1, last_active_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [status, userId]
+    );
 
     // Create notifications for online/offline transitions only when status actually changed
     if (userRole === 'telecaller' && currentStatus !== status) {
@@ -2451,7 +2463,7 @@ exports.getAdminMonitorSettings = async (req, res) => {
     const settings = result.rows[0];
     return res.json({
       defaultGridSize: settings?.grid_size ?? 2,
-      defaultGridSort: settings?.sort_by || 'name'
+      defaultGridSort: 'status'
     });
   } catch (error) {
     console.error('Get admin monitor settings error:', error);
@@ -2480,9 +2492,9 @@ exports.updateAdminMonitorSettings = async (req, res) => {
        DO UPDATE SET grid_size = EXCLUDED.grid_size,
                      sort_by = EXCLUDED.sort_by,
                      updated_at = CURRENT_TIMESTAMP`,
-      [adminId, companyRegNum, gridSize, sortBy]
+      [adminId, companyRegNum, gridSize, 'status']
     );
-    return res.json({ success: true, defaultGridSize: gridSize, defaultGridSort: sortBy });
+    return res.json({ success: true, defaultGridSize: gridSize, defaultGridSort: 'status' });
   } catch (error) {
     console.error('Update admin monitor settings error:', error);
     return res.status(500).json({ error: 'Server error saving monitor settings.' });
@@ -2709,11 +2721,23 @@ exports.logout = async (req, res) => {
       if (tokenRes.rows.length > 0 && tokenRes.rows[0].role === 'telecaller' && tokenRes.rows[0].company_reg_num) {
         const { user_id, company_reg_num } = tokenRes.rows[0];
         await db.dbStorage.run({ companyRegNum: company_reg_num }, async () => {
-          await db.query("UPDATE users SET status = 'offline', current_token = NULL WHERE id = $1", [user_id]);
+          await db.query(
+            `UPDATE users
+             SET status_changed_at = CASE WHEN status <> 'offline' THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+                 status = 'offline', current_token = NULL
+             WHERE id = $1`,
+            [user_id]
+          );
         });
       }
     } else if (req.user && req.user.role === 'telecaller' && req.user.companyRegNum) {
-      await db.query("UPDATE users SET status = 'offline', current_token = NULL WHERE id = $1", [req.user.id]);
+      await db.query(
+        `UPDATE users
+         SET status_changed_at = CASE WHEN status <> 'offline' THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+             status = 'offline', current_token = NULL
+         WHERE id = $1`,
+        [req.user.id]
+      );
       await revokeUserRefreshTokens({ userId: req.user.id, companyRegNum: req.user.companyRegNum, role: 'telecaller' });
     }
 
@@ -2752,7 +2776,13 @@ exports.revokeDevice = async (req, res) => {
     }
 
     if (targetUserId) {
-      await db.query("UPDATE users SET current_token = NULL, status = 'offline' WHERE id = $1", [targetUserId]);
+      await db.query(
+        `UPDATE users
+         SET status_changed_at = CASE WHEN status <> 'offline' THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+             current_token = NULL, status = 'offline'
+         WHERE id = $1`,
+        [targetUserId]
+      );
       if (!deviceId) {
         await db.query('UPDATE devices SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = $1', [targetUserId]);
         await revokeUserRefreshTokens({ userId: targetUserId, companyRegNum, role: 'telecaller' });

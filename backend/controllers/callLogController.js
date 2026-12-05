@@ -467,7 +467,10 @@ exports.syncTelemetry = async (req, res) => {
       const user = userCheck.rows[0];
       if (user.status === 'offline') {
         await db.query(
-          'UPDATE users SET status = $1, last_active_at = CURRENT_TIMESTAMP WHERE id = $2',
+          `UPDATE users
+           SET status_changed_at = CASE WHEN status <> $1 THEN CURRENT_TIMESTAMP ELSE status_changed_at END,
+               status = $1, last_active_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
           ['online', userId]
         );
         try {
@@ -1018,6 +1021,11 @@ exports.getAnalytics = async (req, res) => {
         u.name, 
         u.email, 
         u.status,
+        CASE WHEN u.status = 'calling' THEN 'on_call'
+             WHEN u.status = 'online' THEN 'available'
+             WHEN u.status = 'break' THEN 'on_break'
+             ELSE 'offline' END AS call_status,
+        u.status_changed_at,
         u.salary,
         GREATEST(COALESCE(ts.working_time, 0), COALESCE(dp.working_time, 0)) as working_time,
         GREATEST(COALESCE(cl.talk_time, 0), COALESCE(lg.talk_time, 0), COALESCE(ts.calling_time, 0), COALESCE(dp.calling_time, 0)) as calling_time,
@@ -1039,6 +1047,8 @@ exports.getAnalytics = async (req, res) => {
     const overviewRow = overview.rows[0] || {};
     const formattedCallers = (callers.rows || []).map(tc => ({
       ...tc,
+      callStatus: tc.call_status,
+      statusChangedAt: tc.status_changed_at,
       working_time: parseInt(tc.working_time, 10) || 0,
       calling_time: parseInt(tc.calling_time, 10) || 0,
       idle_time: parseInt(tc.idle_time, 10) || 0,
