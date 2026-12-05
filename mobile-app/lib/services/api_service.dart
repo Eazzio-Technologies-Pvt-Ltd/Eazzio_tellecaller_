@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:eazzio_telecaller/screens/login_screen.dart';
+import 'package:eazzio_telecaller/services/auth_service.dart';
 import 'package:eazzio_telecaller/services/telemetry_service.dart';
 
 
@@ -17,17 +18,17 @@ class ApiService {
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
-  static const String _kAccessTokenKey = 'eazzio_access_token';
-  static const String _kRefreshTokenKey = 'eazzio_refresh_token';
-  static const String _kAuthSessionKey = 'eazzio_auth_session';
   static const String _kDeviceUidKey = 'eazzio_device_uid';
 
   static String _baseUrl = dotenv.env['BASE_URL'] ?? "https://eazzio-tellecaller.onrender.com";
-  static String? _token;
-  static String? _refreshToken;
+  static String? get _token => AuthService.accessToken;
+  static set _token(String? value) => AuthService.updateAccessToken(value);
+  static String? get _refreshToken => AuthService.refreshToken;
+  static set _refreshToken(String? value) => AuthService.updateRefreshToken(value);
   static String? _deviceUid;
   static String? _lastStatus;
   static Completer<bool>? _refreshCompleter;
+  static bool _deactivationLogoutInProgress = false;
 
   static String get baseUrl => _baseUrl;
 
@@ -59,90 +60,52 @@ class ApiService {
   // Initialize service settings from secure storage before UI renders
   static Future<void> init() async {
     _baseUrl = dotenv.env['BASE_URL'] ?? _baseUrl;
-    final storedSession = await _secureStorage.read(key: _kAuthSessionKey);
-    if (storedSession != null && storedSession.isNotEmpty) {
-      try {
-        final session = jsonDecode(storedSession) as Map<String, dynamic>;
-        _token = session['accessToken'] as String?;
-        _refreshToken = session['refreshToken'] as String?;
-      } on FormatException catch (error) {
-        debugPrint('[ApiService] Stored auth session is invalid: $error');
-      } on TypeError catch (error) {
-        debugPrint('[ApiService] Stored auth session has an invalid shape: $error');
-      }
-    }
-    _token ??= await _secureStorage.read(key: _kAccessTokenKey);
-    _refreshToken ??= await _secureStorage.read(key: _kRefreshTokenKey);
+    await AuthService.init();
     _deviceUid = await _secureStorage.read(key: _kDeviceUidKey);
-
-    // One-time migration from legacy SharedPreferences auth_token if present
-    final prefs = await SharedPreferences.getInstance();
-    if (_token == null) {
-      final legacyToken = prefs.getString('auth_token');
-      if (legacyToken != null && legacyToken.isNotEmpty) {
-        _token = legacyToken;
-        await _secureStorage.write(key: _kAccessTokenKey, value: legacyToken);
-        await prefs.remove('auth_token');
-      }
-    }
-    if (_token != null && _refreshToken != null) {
-      await _persistAuthTokens(_token!, _refreshToken!);
-    }
     print('[ApiService] Using server: $_baseUrl');
   }
 
   static String? get token => _token;
-  static bool get isAuthenticated => _token != null || _refreshToken != null;
+  static bool get isAuthenticated => AuthService.isAuthenticated;
 
   static Future<String> getCompanyRegNum() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString('company_reg_num') ?? '';
   }
 
-  static Future<void> _clearTokens() async {
-    _token = null;
-    _refreshToken = null;
-    _lastStatus = null;
-    await _secureStorage.delete(key: _kAuthSessionKey);
-    await _secureStorage.delete(key: _kAccessTokenKey);
-    await _secureStorage.delete(key: _kRefreshTokenKey);
-  }
-
   static Future<void> _persistAuthTokens(String accessToken, String refreshToken) async {
-    await _secureStorage.write(
-      key: _kAuthSessionKey,
-      value: jsonEncode({
-        'accessToken': accessToken,
-        'refreshToken': refreshToken,
-      }),
-    );
-    await _secureStorage.write(key: _kRefreshTokenKey, value: refreshToken);
-    await _secureStorage.write(key: _kAccessTokenKey, value: accessToken);
+    await AuthService.persistTokens(accessToken, refreshToken);
   }
 
-  // Clear local session (secure storage + prefs)
-  static Future<void> clearSessionOnly() async {
-    await _clearTokens();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('auth_token');
-    await prefs.remove('user_name');
-    await prefs.remove('user_email');
-    await prefs.remove('user_role');
-    await prefs.remove('user_id');
-    await prefs.remove('company_reg_num');
-    await prefs.setBool('explicit_logout', true);
-    await prefs.remove('backgrounded_at_ms');
-  }
-
-  // Force Logout session only when refresh token is rejected / revoked / deactivated
-  static Future<void> forceLogout() async {
-    await clearSessionOnly();
-    await TelemetryService().resetSession();
-
-    navigatorKey.currentState?.pushAndRemoveUntil(
-      MaterialPageRoute(builder: (context) => const LoginScreen()),
-      (route) => false,
-    );
+  static Future<void> _logoutForDeactivatedAccount({
+    required String endpoint,
+    required int statusCode,
+  }) async {
+    if (_deactivationLogoutInProgress) return;
+    _deactivationLogoutInProgress = true;
+    final navigator = navigatorKey.currentState;
+    final messenger = navigator == null
+        ? null
+        : ScaffoldMessenger.maybeOf(navigator.context);
+    try {
+      await AuthService.logout(
+        reason: 'admin_deactivated_account',
+        endpoint: endpoint,
+        statusCode: statusCode,
+      );
+      await TelemetryService().resetSession();
+      navigatorKey.currentState?.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (context) => const LoginScreen()),
+        (route) => false,
+      );
+      messenger?.showSnackBar(
+        const SnackBar(content: Text('Your account was deactivated by admin.')),
+      );
+    } catch (error, stackTrace) {
+      _deactivationLogoutInProgress = false;
+      debugPrint('[ApiService] Failed to clear a deactivated account session: $error\n$stackTrace');
+      rethrow;
+    }
   }
 
   static DateTime? _lastRefreshAt;
@@ -177,7 +140,7 @@ class ApiService {
 
   /// Single-flight refresh lock: queues concurrent 401s so only one refresh runs.
   /// Returns true if a new access token was obtained, false if offline/error or rejected.
-  /// Only calls forceLogout() when the server explicitly rejects the refresh token (401).
+  /// A rejected or expired refresh token is not proof that the account was disabled.
   static Future<bool> refreshAccessToken() async {
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
@@ -187,9 +150,9 @@ class ApiService {
     _refreshCompleter = completer;
 
     try {
-      final rt = _refreshToken ?? await _secureStorage.read(key: _kRefreshTokenKey);
+      final rt = _refreshToken;
       if (rt == null || rt.isEmpty) {
-        await forceLogout();
+        debugPrint('[ApiService] Refresh skipped: no refresh token is available.');
         completer.complete(false);
         return false;
       }
@@ -222,23 +185,7 @@ class ApiService {
           if (response.statusCode == 409) {
             // Token was just rotated in a concurrent request; wait briefly and retry
             await Future.delayed(const Duration(milliseconds: 400));
-            final latestSession = await _secureStorage.read(key: _kAuthSessionKey);
-            String? latestRt;
-            if (latestSession != null && latestSession.isNotEmpty) {
-              try {
-                final stored = jsonDecode(latestSession) as Map<String, dynamic>;
-                final storedToken = stored['accessToken'] as String?;
-                latestRt = stored['refreshToken'] as String?;
-                if (storedToken != null && storedToken.isNotEmpty) {
-                  _token = storedToken;
-                }
-              } on FormatException catch (error) {
-                debugPrint('[ApiService] Rotated auth session is invalid: $error');
-              } on TypeError catch (error) {
-                debugPrint('[ApiService] Rotated auth session has an invalid shape: $error');
-              }
-            }
-            latestRt ??= await _secureStorage.read(key: _kRefreshTokenKey);
+            final latestRt = AuthService.refreshToken;
             if (latestRt != null && latestRt != rt && _token != null) {
               _refreshToken = latestRt;
               completer.complete(true);
@@ -257,7 +204,17 @@ class ApiService {
           }
 
           if (response.statusCode == 401) {
-            await forceLogout();
+            if (_responseCode(response.body) == 'ACCOUNT_DISABLED') {
+              await _logoutForDeactivatedAccount(
+                endpoint: '/api/auth/refresh',
+                statusCode: response.statusCode,
+              );
+            } else {
+              debugPrint(
+                '[ApiService] Refresh rejected; keeping the local session '
+                '(status=${response.statusCode}, code=${_responseCode(response.body) ?? 'unknown'}).',
+              );
+            }
             completer.complete(false);
             return false;
           }
@@ -283,14 +240,70 @@ class ApiService {
     }
   }
 
+  static String? _responseCode(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded['code'] as String? : null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
+  static Future<void> _logoutIfAccountDisabled(
+    http.Response response,
+    Uri uri,
+  ) async {
+    if (response.statusCode == 401 &&
+        _responseCode(response.body) == 'ACCOUNT_DISABLED') {
+      await _logoutForDeactivatedAccount(
+        endpoint: uri.path,
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
+  static Future<http.StreamedResponse> _logoutIfStreamedAccountDisabled(
+    http.StreamedResponse response,
+    Uri uri,
+  ) async {
+    if (response.statusCode != 401) return response;
+
+    final body = await response.stream.bytesToString();
+    if (_responseCode(body) == 'ACCOUNT_DISABLED') {
+      await _logoutForDeactivatedAccount(
+        endpoint: uri.path,
+        statusCode: response.statusCode,
+      );
+    }
+
+    return http.StreamedResponse(
+      Stream<List<int>>.value(utf8.encode(body)),
+      response.statusCode,
+      request: response.request,
+      headers: response.headers,
+      isRedirect: response.isRedirect,
+      persistentConnection: response.persistentConnection,
+      reasonPhrase: response.reasonPhrase,
+      contentLength: utf8.encode(body).length,
+    );
+  }
+
   static Future<http.Response> _sendWithAuth(
     Future<http.Response> Function(String token) requestFn,
+    Uri uri,
   ) async {
     if (_token == null && _refreshToken != null) {
       await refreshAccessToken();
     }
     final usedToken = _token ?? '';
     var response = await requestFn(usedToken);
+    await _logoutIfAccountDisabled(response, uri);
+    if (response.statusCode == 401 &&
+        _responseCode(response.body) == 'ACCOUNT_DISABLED') {
+      return response;
+    }
     if (response.statusCode == 401) {
       // If another concurrent call just refreshed the token, retry with the new token first
       if (_token != null &&
@@ -298,11 +311,17 @@ class ApiService {
           _lastRefreshAt != null &&
           DateTime.now().difference(_lastRefreshAt!).inSeconds < 15) {
         response = await requestFn(_token!);
+        await _logoutIfAccountDisabled(response, uri);
+        if (response.statusCode == 401 &&
+            _responseCode(response.body) == 'ACCOUNT_DISABLED') {
+          return response;
+        }
         if (response.statusCode != 401) return response;
       }
       final refreshed = await refreshAccessToken();
       if (refreshed && _token != null) {
         response = await requestFn(_token!);
+        await _logoutIfAccountDisabled(response, uri);
       }
     }
     return response;
@@ -315,7 +334,7 @@ class ApiService {
     return _sendWithAuth((tok) => http.get(
           uri,
           headers: {'Authorization': 'Bearer $tok'},
-        ).timeout(timeout));
+        ).timeout(timeout), uri);
   }
 
   static Future<http.Response> _getWithAuth(
@@ -350,7 +369,7 @@ class ApiService {
             'Authorization': 'Bearer $tok',
           },
           body: body,
-        ).timeout(timeout));
+        ).timeout(timeout), uri);
   }
 
   static Future<http.Response> _putWithAuth(
@@ -365,7 +384,7 @@ class ApiService {
             'Authorization': 'Bearer $tok',
           },
           body: body,
-        ).timeout(timeout));
+        ).timeout(timeout), uri);
   }
 
   static Future<http.Response> _deleteWithAuth(
@@ -375,7 +394,7 @@ class ApiService {
     return _sendWithAuth((tok) => http.delete(
           uri,
           headers: {'Authorization': 'Bearer $tok'},
-        ).timeout(timeout));
+        ).timeout(timeout), uri);
   }
 
   static Future<http.StreamedResponse> _sendMultipartWithAuth(
@@ -388,6 +407,8 @@ class ApiService {
     final usedToken = _token ?? '';
     var req = await buildRequest(usedToken);
     var res = await req.send().timeout(timeout);
+    res = await _logoutIfStreamedAccountDisabled(res, req.url);
+    if (_deactivationLogoutInProgress) return res;
     if (res.statusCode == 401) {
       if (_token != null &&
           _token != usedToken &&
@@ -395,12 +416,15 @@ class ApiService {
           DateTime.now().difference(_lastRefreshAt!).inSeconds < 15) {
         req = await buildRequest(_token!);
         res = await req.send().timeout(timeout);
+        res = await _logoutIfStreamedAccountDisabled(res, req.url);
+        if (_deactivationLogoutInProgress) return res;
         if (res.statusCode != 401) return res;
       }
       final refreshed = await refreshAccessToken();
       if (refreshed && _token != null) {
         req = await buildRequest(_token!);
         res = await req.send().timeout(timeout);
+        res = await _logoutIfStreamedAccountDisabled(res, req.url);
       }
     }
     return res;
@@ -435,6 +459,7 @@ class ApiService {
     required String email,
     String? password,
     String? companyRegNum,
+    Set<String>? expectedRoles,
   }) async {
     try {
       final deviceUid = await getOrCreateDeviceUid();
@@ -457,8 +482,44 @@ class ApiService {
       final Map<String, dynamic> data = jsonDecode(response.body);
 
       if (response.statusCode == 200) {
-        _token = data['token'];
-        _refreshToken = data['refreshToken'];
+        _deactivationLogoutInProgress = false;
+        final user = data['user'] as Map<String, dynamic>;
+        final role = user['role'] as String?;
+        if (expectedRoles != null && (role == null || !expectedRoles.contains(role))) {
+          final issuedToken = data['token'] as String?;
+          final issuedRefreshToken = data['refreshToken'] as String?;
+          try {
+            await http.post(
+              Uri.parse('$_baseUrl/api/auth/logout'),
+              headers: {
+                'Content-Type': 'application/json',
+                if (issuedToken != null) 'Authorization': 'Bearer $issuedToken',
+              },
+              body: jsonEncode({
+                if (issuedRefreshToken != null) 'refreshToken': issuedRefreshToken,
+              }),
+            ).timeout(const Duration(seconds: 5));
+          } on TimeoutException catch (error) {
+            debugPrint('[ApiService] Could not revoke role-mismatched login: $error');
+          } on SocketException catch (error) {
+            debugPrint('[ApiService] Could not revoke role-mismatched login: $error');
+          } on http.ClientException catch (error) {
+            debugPrint('[ApiService] Could not revoke role-mismatched login: $error');
+          } catch (error, stackTrace) {
+            debugPrint(
+              '[ApiService] Could not revoke role-mismatched login: $error\n$stackTrace',
+            );
+          }
+          return {
+            'success': false,
+            'error': role == 'telecaller'
+                ? 'Access Denied: Only administrators can access this section.'
+                : 'Access Denied: Only telecallers can access this mobile app.',
+          };
+        }
+
+        _token = data['token'] as String?;
+        _refreshToken = data['refreshToken'] as String?;
         _lastStatus = 'online';
 
         if (_token != null && _refreshToken != null) {
@@ -466,14 +527,13 @@ class ApiService {
         }
 
         final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('auth_token');
-        await prefs.setString('user_name', data['user']['name'] ?? '');
-        await prefs.setString('user_email', data['user']['email'] ?? '');
-        await prefs.setString('user_role', data['user']['role'] ?? '');
-        await prefs.setString('company_reg_num', data['user']['companyRegNum'] ?? '');
+        await prefs.setString('user_name', user['name'] as String? ?? '');
+        await prefs.setString('user_email', user['email'] as String? ?? '');
+        await prefs.setString('user_role', role ?? '');
+        await prefs.setString('company_reg_num', user['companyRegNum'] as String? ?? '');
         await prefs.setBool('explicit_logout', false);
         await prefs.remove('backgrounded_at_ms');
-        return {'success': true, 'user': data['user']};
+        return {'success': true, 'user': user};
       } else {
         return {'success': false, 'error': data['error'] ?? 'Login failed'};
       }
@@ -486,10 +546,11 @@ class ApiService {
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
     final role = prefs.getString('user_role') ?? 'telecaller';
-    final rt = _refreshToken ?? await _secureStorage.read(key: _kRefreshTokenKey);
+    final rt = _refreshToken;
+    int? statusCode;
 
     try {
-      await http.post(
+      final response = await http.post(
         Uri.parse('$_baseUrl/api/auth/logout'),
         headers: {
           'Content-Type': 'application/json',
@@ -497,8 +558,15 @@ class ApiService {
         },
         body: jsonEncode({if (rt != null) 'refreshToken': rt}),
       ).timeout(const Duration(seconds: 5));
-    } catch (_) {
-      // Offline logout still clears local session
+      statusCode = response.statusCode;
+    } on TimeoutException catch (error) {
+      debugPrint('[ApiService] Server logout timed out; clearing local session: $error');
+    } on SocketException catch (error) {
+      debugPrint('[ApiService] Server logout unavailable; clearing local session: $error');
+    } on http.ClientException catch (error) {
+      debugPrint('[ApiService] Server logout unavailable; clearing local session: $error');
+    } catch (error, stackTrace) {
+      debugPrint('[ApiService] Server logout failed; clearing local session: $error\n$stackTrace');
     }
 
     if (role == 'telecaller') {
@@ -508,7 +576,11 @@ class ApiService {
         await updateStatus('offline');
       }
     }
-    await clearSessionOnly();
+    await AuthService.logout(
+      reason: 'user_pressed_logout',
+      endpoint: '/api/auth/logout',
+      statusCode: statusCode,
+    );
   }
 
   // Update caller status on server

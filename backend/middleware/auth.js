@@ -18,103 +18,108 @@ module.exports = (roles = []) => {
     }
 
     if (!token) {
-      return res.status(401).json({ error: 'Access denied. No token provided.' });
+      return res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Access denied. No token provided.' });
     }
 
+    let decoded;
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
-      req.user = decoded;
+      decoded = jwt.verify(token, JWT_SECRET);
+    } catch (error) {
+      return res.status(401).json({
+        code: error.name === 'TokenExpiredError' ? 'ACCESS_TOKEN_EXPIRED' : 'INVALID_ACCESS_TOKEN',
+        error: 'Invalid or expired token.'
+      });
+    }
 
-      // Check if user is in a read-only Demo company and attempting a write action
-      // (Converted to working mode, so checks are commented out below)
-      /*
-      if (req.user && req.user.companyRegNum && req.user.companyRegNum.startsWith('EAZ-DEMO-')) {
-        if (req.method !== 'GET') {
-          return res.status(403).json({ error: 'demo_readonly', message: 'Actions are disabled in read-only demo mode.' });
-        }
-      }
-      */
+    req.user = decoded;
 
-      // Single active session, active status & device revocation check for telecallers
-      if (req.user.role === 'telecaller') {
-        const userCheck = await db.query('SELECT current_token, is_active FROM users WHERE id = $1', [req.user.id]);
+    try {
+      if (decoded.role === 'telecaller') {
+        const userCheck = await db.query(
+          'SELECT current_token, is_active FROM users WHERE id = $1',
+          [decoded.id]
+        );
         if (userCheck.rows.length === 0) {
-          return res.status(401).json({ error: 'user_not_found', message: 'Account no longer exists.' });
+          return res.status(401).json({
+            code: 'ACCOUNT_DISABLED',
+            error: 'account_disabled',
+            message: 'Your account was deactivated by admin.'
+          });
         }
         const userRow = userCheck.rows[0];
         if (userRow.is_active === false) {
-          return res.status(401).json({ error: 'user_deactivated', message: 'Your account has been deactivated.' });
+          return res.status(401).json({
+            code: 'ACCOUNT_DISABLED',
+            error: 'account_disabled',
+            message: 'Your account was deactivated by admin.'
+          });
         }
         const currentToken = userRow.current_token;
         if (isSingleSessionEnabled() && currentToken && currentToken !== token) {
-          return res.status(401).json({ error: 'multiple_logins', message: 'You have logged in on another device.' });
-        }
-        if (req.user.deviceId) {
-          try {
-            const devCheck = await db.query('SELECT revoked_at FROM devices WHERE id = $1 AND user_id = $2', [req.user.deviceId, req.user.id]);
-            if (devCheck.rows.length > 0 && devCheck.rows[0].revoked_at) {
-              return res.status(401).json({ error: 'device_revoked', message: 'This device has been revoked by your administrator.' });
-            }
-          } catch (devErr) {
-            // devices table may not exist yet during rolling upgrade
-          }
+          return res.status(401).json({
+            code: 'SESSION_REPLACED',
+            error: 'multiple_logins',
+            message: 'This session is no longer current.'
+          });
         }
       }
 
-      // Check user role if roles array is defined
       if (roles.length > 0) {
         const allowedRoles = [...roles];
         if (roles.includes('admin') && !allowedRoles.includes('superadmin')) {
           allowedRoles.push('superadmin');
         }
         if (!allowedRoles.includes(req.user.role)) {
-          return res.status(403).json({ error: 'Access forbidden. Insufficient permissions.' });
+          return res.status(403).json({ code: 'FORBIDDEN', error: 'Access forbidden. Insufficient permissions.' });
         }
       }
 
-      // If user is associated with a company, check schema health and subscription expiry
       if (req.user.companyRegNum) {
-        try {
-          const compCheck = await db.queryMain('SELECT name, admin_email, admin_password_hash, admin_plain_password, subscription_end FROM companies WHERE reg_num = $1', [req.user.companyRegNum]);
-          if (compCheck.rows.length > 0) {
-            const company = compCheck.rows[0];
+        const compCheck = await db.queryMain(
+          'SELECT name, admin_email, admin_password_hash, admin_plain_password, subscription_end FROM companies WHERE reg_num = $1',
+          [req.user.companyRegNum]
+        );
+        if (compCheck.rows.length === 0 && req.user.role === 'telecaller') {
+          return res.status(401).json({
+            code: 'ACCOUNT_DISABLED',
+            error: 'account_disabled',
+            message: 'Your account was deactivated by admin.'
+          });
+        }
+        if (compCheck.rows.length > 0) {
+          const company = compCheck.rows[0];
+          await db.ensureCompanySchema(
+            req.user.companyRegNum,
+            company.name,
+            company.admin_email,
+            company.admin_password_hash,
+            company.admin_plain_password
+          );
 
-            // Auto-heal missing tenant database schemas on demand
-            await db.ensureCompanySchema(
-              req.user.companyRegNum,
-              company.name,
-              company.admin_email,
-              company.admin_password_hash,
-              company.admin_plain_password
-            );
-
-            // Subscription check
-            const path = req.originalUrl || '';
-            const isRenewalOrMe = path.includes('/renew-subscription-with-payment') ||
-              path.includes('/razorpay-order') ||
-              path.includes('/me') ||
-              path.includes('/login');
-
-            if (!isRenewalOrMe && company.subscription_end) {
-              const now = new Date();
-              const expiry = db.parseSafeDate(company.subscription_end);
-              if (expiry && expiry < now) {
-                return res.status(403).json({
-                  error: 'subscription_expired',
-                  message: 'Your company\'s Eazzio subscription has expired. Please renew your subscription to access this resource.'
-                });
-              }
+          const path = req.originalUrl || '';
+          const isRenewalOrMe = path.includes('/renew-subscription-with-payment') ||
+            path.includes('/razorpay-order') ||
+            path.includes('/me') ||
+            path.includes('/login');
+          if (!isRenewalOrMe && company.subscription_end) {
+            const expiry = db.parseSafeDate(company.subscription_end);
+            if (expiry && expiry < new Date()) {
+              return res.status(403).json({
+                code: 'SUBSCRIPTION_EXPIRED',
+                error: 'subscription_expired',
+                message: 'Your company subscription has expired. Please renew the plan.'
+              });
             }
           }
-        } catch (err) {
-          console.error('Middleware schema / subscription check error:', err);
         }
       }
-
       next();
     } catch (error) {
-      console.error('JWT verification error:', error);
-      res.status(401).json({ error: 'Invalid or expired token.' });
+      console.error('Authentication middleware dependency error:', error);
+      return res.status(503).json({
+        code: 'AUTH_SERVICE_UNAVAILABLE',
+        error: 'Authentication service is temporarily unavailable. Please retry.'
+      });
     }
   };
 };

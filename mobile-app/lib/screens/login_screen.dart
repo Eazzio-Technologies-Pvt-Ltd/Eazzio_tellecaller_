@@ -93,18 +93,18 @@ class _LoginScreenState extends State<LoginScreen> with TickerProviderStateMixin
     setState(() { _isLoading = true; _errorMessage = null; });
     try {
       final result = _isAdminMode
-          ? await ApiService.login(email: _emailController.text.trim(), password: _passwordController.text)
-          : await ApiService.login(email: _phoneController.text.trim(), companyRegNum: _companyRegController.text.trim());
+          ? await ApiService.login(
+              email: _emailController.text.trim(),
+              password: _passwordController.text,
+              expectedRoles: {'admin', 'superadmin'},
+            )
+          : await ApiService.login(
+              email: _phoneController.text.trim(),
+              companyRegNum: _companyRegController.text.trim(),
+              expectedRoles: {'telecaller'},
+            );
       if (result['success'] == true) {
         final role = result['user']['role'];
-        if (_isAdminMode && role != 'admin' && role != 'superadmin') {
-          setState(() { _errorMessage = "Access Denied: Only administrators can access this section."; _isLoading = false; });
-          await ApiService.logout(); return;
-        }
-        if (!_isAdminMode && role != 'telecaller') {
-          setState(() { _errorMessage = "Access Denied: Only telecallers can access this mobile app."; _isLoading = false; });
-          await ApiService.logout(); return;
-        }
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('user_role', role);
         if (result['user']?['id'] != null) await prefs.setInt('user_id', result['user']['id']);

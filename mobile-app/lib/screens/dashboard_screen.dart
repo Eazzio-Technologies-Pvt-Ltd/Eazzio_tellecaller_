@@ -1041,7 +1041,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
             ),
             onPressed: () async {
               Navigator.pop(context);
-              ApiService.logout();
+              await ApiService.logout();
               if (mounted) {
                 Navigator.pushReplacement(
                   context,
@@ -1116,7 +1116,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
           TextButton(
             onPressed: () async {
               Navigator.pop(context);
-              ApiService.logout();
+              await ApiService.logout();
               if (mounted) {
                 Navigator.pushReplacement(
                   context,

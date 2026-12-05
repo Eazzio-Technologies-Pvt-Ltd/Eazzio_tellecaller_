@@ -3,16 +3,16 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const db = require('../config/database');
 const nodemailer = require('nodemailer');
-const { JWT_SECRET, isSingleSessionEnabled } = require('../config/auth');
+const { JWT_SECRET, REFRESH_SECRET, isSingleSessionEnabled } = require('../config/auth');
 const {
   encryptRefreshSession,
   decryptRefreshSession
 } = require('../utils/refreshSessionEncryption');
 
-const ACCESS_TOKEN_EXPIRY = '15m';
-const ACCESS_TOKEN_SECONDS = 15 * 60;
-const REFRESH_TOKEN_DAYS = 30;
-const REFRESH_REPLAY_GRACE_SECONDS = 24 * 60 * 60;
+const ACCESS_TOKEN_EXPIRY = '1h';
+const ACCESS_TOKEN_SECONDS = 60 * 60;
+const REFRESH_TOKEN_DAYS = 90;
+const REFRESH_REPLAY_GRACE_SECONDS = 60;
 const REFRESH_COOKIE_NAME = 'eazzio_refresh_token';
 
 function hashToken(rawToken) {
@@ -102,7 +102,11 @@ async function getRecoverableRefreshSession(record) {
     if (!current.replaced_by_id || !current.replacement_session_encrypted) return null;
 
     const storedSession = JSON.parse(
-      decryptRefreshSession(current.replacement_session_encrypted, JWT_SECRET)
+      decryptRefreshSession(
+        current.replacement_session_encrypted,
+        REFRESH_SECRET,
+        JWT_SECRET
+      )
     );
     if (
       typeof storedSession.accessToken !== 'string' ||
@@ -130,6 +134,15 @@ async function getRecoverableRefreshSession(record) {
   }
 
   return null;
+}
+
+async function isTelecallerAccountDisabled(record) {
+  if (record.role !== 'telecaller' || !record.company_reg_num) return false;
+  const result = await db.dbStorage.run(
+    { companyRegNum: record.company_reg_num },
+    () => db.query('SELECT is_active FROM users WHERE id = $1', [record.user_id])
+  );
+  return result.rows.length === 0 || result.rows[0].is_active === false;
 }
 
 async function revokeUserRefreshTokens({ userId, companyRegNum, role }) {
@@ -2593,7 +2606,11 @@ exports.refreshToken = async (req, res) => {
     const tokenRes = await db.queryMain('SELECT * FROM refresh_tokens WHERE token_hash = $1', [tokenHash]);
     if (tokenRes.rows.length === 0) {
       if (usedCookie) clearRefreshCookie(res, req);
-      return res.status(401).json({ error: 'invalid_refresh_token', message: 'Invalid refresh token.' });
+      return res.status(401).json({
+        code: 'REFRESH_TOKEN_INVALID',
+        error: 'invalid_refresh_token',
+        message: 'Invalid refresh token.'
+      });
     }
 
     const record = tokenRes.rows[0];
@@ -2616,21 +2633,37 @@ exports.refreshToken = async (req, res) => {
       }
 
       if (!replaySession) {
-        await revokeUserRefreshTokens({
-          userId: record.user_id,
-          companyRegNum: record.company_reg_num,
-          role: record.role
-        });
+        if (await isTelecallerAccountDisabled(record)) {
+          return res.status(401).json({
+            code: 'ACCOUNT_DISABLED',
+            error: 'account_disabled',
+            message: 'Your account was deactivated by admin.'
+          });
+        }
         if (usedCookie) clearRefreshCookie(res, req);
-        return res.status(401).json({ error: 'refresh_token_revoked', message: 'Session has been revoked.' });
+        return res.status(401).json({
+          code: 'REFRESH_TOKEN_REVOKED',
+          error: 'refresh_token_revoked',
+          message: 'Session has been revoked.'
+        });
       }
     }
 
     const expiresAt = db.parseSafeDate(record.expires_at);
     if (!replaySession && (!expiresAt || expiresAt < new Date())) {
-      await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1', [record.id]);
+      if (await isTelecallerAccountDisabled(record)) {
+        return res.status(401).json({
+          code: 'ACCOUNT_DISABLED',
+          error: 'account_disabled',
+          message: 'Your account was deactivated by admin.'
+        });
+      }
       if (usedCookie) clearRefreshCookie(res, req);
-      return res.status(401).json({ error: 'refresh_token_expired', message: 'Refresh token expired. Please log in again.' });
+      return res.status(401).json({
+        code: 'REFRESH_TOKEN_EXPIRED',
+        error: 'refresh_token_expired',
+        message: 'Refresh token expired.'
+      });
     }
 
     let userPayload = null;
@@ -2638,7 +2671,11 @@ exports.refreshToken = async (req, res) => {
     if (record.company_reg_num) {
       const compRes = await db.queryMain('SELECT * FROM companies WHERE reg_num = $1', [record.company_reg_num]);
       if (compRes.rows.length === 0) {
-        return res.status(401).json({ error: 'company_not_found', message: 'Company no longer exists.' });
+        return res.status(401).json({
+          code: 'ACCOUNT_DISABLED',
+          error: 'account_disabled',
+          message: 'Your account was deactivated by admin.'
+        });
       }
       const company = compRes.rows[0];
 
@@ -2663,23 +2700,17 @@ exports.refreshToken = async (req, res) => {
 
       if (record.role === 'telecaller') {
         let userRow = null;
-        let deviceRevoked = false;
         await db.dbStorage.run({ companyRegNum: company.reg_num }, async () => {
           const uRes = await db.query('SELECT id, name, email, role, status, is_active FROM users WHERE id = $1', [record.user_id]);
           if (uRes.rows.length > 0) userRow = uRes.rows[0];
-          if (record.device_id) {
-            const dRes = await db.query('SELECT revoked_at FROM devices WHERE id = $1 AND user_id = $2', [record.device_id, record.user_id]);
-            if (dRes.rows.length > 0 && dRes.rows[0].revoked_at) {
-              deviceRevoked = true;
-            }
-          }
         });
 
-        if (!userRow || userRow.is_active === false || deviceRevoked) {
+        if (!userRow || userRow.is_active === false) {
           await db.queryMain('UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1', [record.id]);
           return res.status(401).json({
-            error: deviceRevoked ? 'device_revoked' : 'user_deactivated',
-            message: deviceRevoked ? 'Device revoked by administrator.' : 'Account deactivated.'
+            code: 'ACCOUNT_DISABLED',
+            error: 'account_disabled',
+            message: 'Your account was deactivated by admin.'
           });
         }
 
@@ -2705,7 +2736,11 @@ exports.refreshToken = async (req, res) => {
       // Superadmin
       const uRes = await db.queryMain('SELECT id, name, email, role FROM users WHERE id = $1', [record.user_id]);
       if (uRes.rows.length === 0) {
-        return res.status(401).json({ error: 'user_not_found', message: 'User not found.' });
+        return res.status(401).json({
+          code: 'ACCOUNT_DISABLED',
+          error: 'account_disabled',
+          message: 'Your account was deactivated by admin.'
+        });
       }
       const u = uRes.rows[0];
       userPayload = {
@@ -2735,7 +2770,7 @@ exports.refreshToken = async (req, res) => {
           accessToken: newAccessToken,
           refreshToken: candidateRefreshToken
         }),
-        JWT_SECRET
+        REFRESH_SECRET
       );
       const rotationResult = await db.queryMain(
         `UPDATE refresh_tokens

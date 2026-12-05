@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:eazzio_telecaller/services/api_service.dart';
@@ -25,10 +27,6 @@ class _SplashScreenState extends State<SplashScreen> {
     await prefs.remove('backgrounded_at_ms');
 
     if (ApiService.isAuthenticated && !explicitLogout) {
-      await ApiService.refreshAccessTokenIfNeeded();
-    }
-
-    if (ApiService.isAuthenticated && !explicitLogout) {
       final role = prefs.getString('user_role') ?? 'telecaller';
       if (mounted) {
         Navigator.pushReplacement(
@@ -36,22 +34,23 @@ class _SplashScreenState extends State<SplashScreen> {
           PageRouteBuilder(
             pageBuilder: (context, animation, secondaryAnimation) =>
                 (role == 'admin' || role == 'superadmin')
-                    ? const CompanyAdminDashboardScreen()
-                    : const DashboardScreen(),
+                ? const CompanyAdminDashboardScreen()
+                : const DashboardScreen(),
             transitionDuration: Duration.zero,
             reverseTransitionDuration: Duration.zero,
           ),
         );
       }
+      unawaited(ApiService.refreshAccessTokenIfNeeded());
       return;
     }
 
-    await ApiService.clearSessionOnly();
     if (mounted) {
       Navigator.pushReplacement(
         context,
         PageRouteBuilder(
-          pageBuilder: (context, animation, secondaryAnimation) => const LoginScreen(),
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              const LoginScreen(),
           transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
         ),

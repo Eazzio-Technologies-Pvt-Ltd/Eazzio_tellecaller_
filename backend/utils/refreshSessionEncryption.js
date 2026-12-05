@@ -26,22 +26,31 @@ function encryptRefreshSession(value, secret) {
   ].join('.');
 }
 
-function decryptRefreshSession(value, secret) {
+function decryptRefreshSession(value, secret, legacySecret) {
   const [version, ivText, authTagText, encryptedText] = String(value).split('.');
   if (version !== ENCRYPTION_VERSION || !ivText || !authTagText || !encryptedText) {
     throw new Error('Stored refresh session has an unsupported encryption format.');
   }
 
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    deriveEncryptionKey(secret),
-    Buffer.from(ivText, 'base64')
-  );
-  decipher.setAuthTag(Buffer.from(authTagText, 'base64'));
-  return Buffer.concat([
-    decipher.update(Buffer.from(encryptedText, 'base64')),
-    decipher.final()
-  ]).toString('utf8');
+  const secrets = [...new Set([secret, legacySecret].filter(Boolean))];
+  for (const candidateSecret of secrets) {
+    try {
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        deriveEncryptionKey(candidateSecret),
+        Buffer.from(ivText, 'base64')
+      );
+      decipher.setAuthTag(Buffer.from(authTagText, 'base64'));
+      return Buffer.concat([
+        decipher.update(Buffer.from(encryptedText, 'base64')),
+        decipher.final()
+      ]).toString('utf8');
+    } catch (error) {
+      if (candidateSecret === secrets[secrets.length - 1]) throw error;
+    }
+  }
+
+  throw new Error('Stored refresh session could not be decrypted.');
 }
 
 module.exports = { encryptRefreshSession, decryptRefreshSession };

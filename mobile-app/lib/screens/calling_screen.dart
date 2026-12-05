@@ -234,7 +234,7 @@ class _CallingScreenState extends State<CallingScreen> {
             ),
             onPressed: () async {
               Navigator.pop(context);
-              ApiService.logout();
+              await ApiService.logout();
               if (mounted) {
                 Navigator.of(context).pushAndRemoveUntil(
                   MaterialPageRoute(builder: (context) => const LoginScreen()),
