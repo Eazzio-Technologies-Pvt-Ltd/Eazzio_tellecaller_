@@ -17,6 +17,7 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
   DateTimeRange? _customRange;
   bool _loading = true;
   bool _syncing = false;
+  String? _loadError;
   Map<String, dynamic>? _data;
   Map<String, dynamic> _perms = {};
 
@@ -41,39 +42,74 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
   }
 
   Future<void> _refreshPermissions() async {
-    final perms = await WorkTimeTracker.instance.checkPermissionsStatus();
-    if (mounted) setState(() => _perms = perms);
+    try {
+      final perms = await WorkTimeTracker.instance.checkPermissionsStatus();
+      if (mounted) setState(() => _perms = perms);
+    } catch (error) {
+      debugPrint('[PerformanceDashboard] Permission check failed: $error');
+    }
   }
 
   Future<void> _loadAll() async {
+    if (!mounted) return;
     setState(() => _loading = true);
-    await WorkTimeTracker.instance.initFromServer();
-    final perms = await WorkTimeTracker.instance.checkPermissionsStatus();
-    String? fromStr;
-    String? toStr;
-    if (_range == 'custom' && _customRange != null) {
-      fromStr = DateFormat('yyyy-MM-dd').format(_customRange!.start);
-      toStr = DateFormat('yyyy-MM-dd').format(_customRange!.end);
-    }
-    final res = await ApiService.fetchTelecallerPerformance(
-      range: _range,
-      from: fromStr,
-      to: toStr,
-    );
-    if (mounted) {
-      setState(() {
-        _perms = perms;
-        _data = res;
-        _loading = false;
-      });
+    try {
+      String? fromStr;
+      String? toStr;
+      if (_range == 'custom' && _customRange != null) {
+        fromStr = DateFormat('yyyy-MM-dd').format(_customRange!.start);
+        toStr = DateFormat('yyyy-MM-dd').format(_customRange!.end);
+      }
+
+      final results = await Future.wait<dynamic>([
+        ApiService.fetchTelecallerPerformance(
+          range: _range,
+          from: fromStr,
+          to: toStr,
+        ).timeout(const Duration(seconds: 30)),
+        WorkTimeTracker.instance.checkPermissionsStatus().timeout(
+          const Duration(seconds: 10),
+          onTimeout: () => <String, dynamic>{},
+        ),
+      ]);
+      final res = results[0] as Map<String, dynamic>?;
+      final perms = results[1] as Map<String, dynamic>;
+      if (mounted) {
+        setState(() {
+          _perms = perms;
+          _data = res;
+          _loadError = res == null
+              ? 'Performance data could not be loaded. Check your connection and try again.'
+              : null;
+        });
+      }
+    } catch (error) {
+      debugPrint('[PerformanceDashboard] Failed to load dashboard: $error');
+      if (mounted) {
+        setState(() {
+          _loadError = 'Performance data could not be loaded. Check your connection and try again.';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _syncNow() async {
     setState(() => _syncing = true);
-    await WorkTimeTracker.instance.syncNow();
-    await _loadAll();
-    if (mounted) setState(() => _syncing = false);
+    try {
+      await WorkTimeTracker.instance.syncNow();
+      await _loadAll();
+    } catch (error) {
+      debugPrint('[PerformanceDashboard] Sync failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sync failed. Please try again.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
   }
 
   Future<void> _showRecordSaleDialog() async {
@@ -281,6 +317,23 @@ class _PerformanceDashboardScreenState extends State<PerformanceDashboardScreen>
               const Padding(
                 padding: EdgeInsets.all(32),
                 child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_loadError != null)
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  children: [
+                    const Icon(Icons.cloud_off_outlined, size: 40, color: Colors.grey),
+                    const SizedBox(height: 12),
+                    Text(_loadError!, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: _loadAll,
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ],
+                ),
               )
             else ...[
               GridView.count(
